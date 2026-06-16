@@ -1,0 +1,9 @@
+[package]
+name = "nvme-daemon"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bitflags = "2.13"
+crc-fast = "1.10"
+zerocopy = { version = "0.8", features = ["derive"] }
