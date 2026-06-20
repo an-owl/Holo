@@ -2,6 +2,11 @@ use crate::fabric::tcp::pdu::PduError::NoData;
 use std::mem::offset_of;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes, Unaligned};
 
+/// Indicates the PDU format versions supported.
+///
+/// `0` is the lowest version available, so all versions below `PDU_FORMAT_VERSION` are supported.
+pub const PDU_FORMAT_VERSION: u16 = 0;
+
 #[repr(C, packed)]
 #[derive(IntoBytes, KnownLayout, Immutable, TryFromBytes, Unaligned)]
 pub(crate) struct PacketDataUnit {
