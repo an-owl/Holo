@@ -31,9 +31,18 @@ impl PacketDataUnit {
         match self.common_header.pdu_type {
             PDUType::IcReq => {
                 if len == IC_REQ_LEN {
-                    Ok(Header::IcReq(
-                        TryFromBytes::try_ref_from_bytes(self.as_bytes()).map_err(map_pdu_err)?,
-                    ))
+                    if self.common_header.pdu_length as usize == IC_REQ_LEN {
+                        Ok(Header::IcReq(
+                            TryFromBytes::try_ref_from_bytes(self.as_bytes())
+                                .map_err(map_pdu_err)?,
+                        ))
+                    } else {
+                        Err(BigErrorStatus::InvalidPduHeaderField(offset_of!(
+                            CommonHeader,
+                            pdu_length
+                        )
+                            as u32))
+                    }
                 } else {
                     Err(BigErrorStatus::InvalidPduHeaderField(
                         offset_of!(CommonHeader, header_len) as u32,
