@@ -482,6 +482,7 @@ enum ErrorStatus {
 ///
 /// Contains values for the `fatal_error_information` field.
 #[repr(u32)]
+#[derive(Copy, Clone, Debug)]
 pub(super) enum BigErrorStatus {
     /// Indicates the field (as an offset in bytes) that caused the error.
     /// If multiple errors occurred then this indicates the first instance of the error.
@@ -494,6 +495,30 @@ pub(super) enum BigErrorStatus {
     /// Indicates the field (as an offset in bytes) that caused the error.
     /// If multiple errors exist then this indicates the first.
     UnsupportedParameter(u32) = 6,
+}
+
+impl BigErrorStatus {
+    pub(super) fn into_term_request(self, pdu_header: Header<'_>) -> (C2HTermReq, &[u8]) {
+        let header_bytes = pdu_header.header_as_bytes();
+        self.into_term_request_with_bytes(header_bytes)
+    }
+
+    pub(super) fn into_term_request_with_bytes(self, pdu_header: &[u8]) -> (C2HTermReq, &[u8]) {
+        let h = C2HTermReq {
+            common_header: CommonHeader {
+                pdu_type: PDUType::C2HTermReq,
+                flags: PduFlags(0),
+                header_len: C2H_TERM_REQ_LEN as u8,
+                data_offset: 0,
+                pdu_length: (C2H_TERM_REQ_LEN + pdu_header.len()) as u32,
+            },
+            fatal_error_status: ErrorStatus::InvalidPduHeaderField,
+            fatal_error_information: 0,
+            _reserved: [0u8; _],
+        };
+
+        (h, pdu_header)
+    }
 }
 
 pub(crate) type C2HTermReq = H2CTermReq;
