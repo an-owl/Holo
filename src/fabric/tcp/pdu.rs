@@ -1,5 +1,6 @@
 use crate::fabric::tcp::pdu::PduError::NoData;
 use std::mem::offset_of;
+use std::num::NonZero;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes, Unaligned};
 
 /// Indicates the PDU format versions supported.
@@ -446,6 +447,84 @@ impl PduHeader for IcReq {
 
     fn header_mut(&mut self) -> &mut CommonHeader {
         &mut self.common_header
+    }
+}
+
+impl IcReq {
+    const ENABLE_HEADER_DIGEST: u8 = 1 << 0;
+    const ENABLE_DATA_DIGEST: u8 = 1 << 1;
+
+    /// Returns the `(HDGST_ENABLE,DDGST_ENABLE)` bits.
+    pub(super) const fn get_digest(&self) -> (bool, bool) {
+        (
+            self.digest & Self::ENABLE_HEADER_DIGEST != 0,
+            self.digest & Self::ENABLE_DATA_DIGEST != 0,
+        )
+    }
+
+    /// Returns the maximum number of outstanding R2T PDUs, as an integer.
+    ///
+    /// The raw value is `actual-1`.
+    ///
+    /// This value may overflow, If it does then the actual value is truncated.
+    /// This should be fine as we are potentially loosing one out of 4 billion outstanding R2T's which is a loss of 2e-10%.
+    /// We are unlikely to notice a performance impact from this.
+    pub(super) const fn get_max_r2t(&self) -> NonZero<u32> {
+        let Some(n) = NonZero::new(self.max_r2t.saturating_add(1)) else {
+            unreachable!()
+        };
+        n
+    }
+
+    /// Returns the minimum data alignment
+    ///
+    /// This value is calculated as `(raw+1)*4`. Values that are not aligned to `4` is not valid.
+    /// alignment cannot be smaller than 4.
+    ///
+    /// # Errors
+    ///
+    /// If this field is out of bounds (e.g `raw>31`) then this will return
+    /// [BigErrorStatus::InvalidPduHeaderField] and the caller must terminate the connection.
+    pub(super) const fn get_alignment(&self) -> Result<NonZero<u8>, BigErrorStatus> {
+        const MAX_ALIGNMENT: u8 = (31 + 1) * 4;
+        let Some(n) = NonZero::new((self.host_pdu_data_alignment + 1) * 4) else {
+            unreachable!()
+        };
+        if n.get() > MAX_ALIGNMENT {
+            Err(BigErrorStatus::InvalidPduHeaderField(
+                offset_of!(Self, host_pdu_data_alignment) as u32,
+            ))
+        } else {
+            Ok(n)
+        }
+    }
+}
+
+impl IcResp {
+    pub(super) fn new(
+        digest: (bool, bool),
+        pdu_version: u16,
+        data_alignment: NonZero<u8>,
+        max_r2t: NonZero<u32>,
+    ) -> Self {
+        let mut digest_flags = 0;
+        digest.0.then(|| digest_flags |= Self::ENABLE_HEADER_DIGEST);
+        digest.1.then(|| digest_flags |= Self::ENABLE_DATA_DIGEST);
+
+        Self {
+            common_header: CommonHeader {
+                pdu_type: PDUType::IcResp,
+                flags: PduFlags(0),
+                header_len: IC_RESP_LEN as u8,
+                data_offset: 0, // Field is reserved, so must be `0`
+                pdu_length: IC_RESP_LEN as u32,
+            },
+            pdu_format_version: pdu_version,
+            host_pdu_data_alignment: (data_alignment.get() / 4) - 1,
+            digest: digest_flags,
+            max_r2t: max_r2t.get(),
+            _reserved: [0; _],
+        }
     }
 }
 
