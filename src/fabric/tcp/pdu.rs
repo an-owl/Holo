@@ -244,6 +244,24 @@ pub(crate) enum Header<'a> {
     KdResp(&'a KdResp),
 }
 
+impl<'a> Header<'a> {
+    pub(super) fn header_as_bytes(self) -> &'a [u8] {
+        match self {
+            Header::IcReq(header) => header.as_bytes(),
+            Header::IcResp(header) => header.as_bytes(),
+            Header::H2cTermReq(header) => header.as_bytes(),
+            Header::C2HTermReq(header) => header.as_bytes(),
+            Header::H2cCommand(header) => header.as_bytes(),
+            Header::CapsuleResp(header) => header.as_bytes(),
+            Header::H2CData(header) => header.as_bytes(),
+            Header::C2HData(header) => header.as_bytes(),
+            Header::R2T(header) => header.as_bytes(),
+            Header::KdReq(header) => header.as_bytes(),
+            Header::KdResp(header) => header.as_bytes(),
+        }
+    }
+}
+
 pub(crate) enum PduData<'a> {
     /// Data contained within [Header::H2cTermReq] & [Header::C2HTermReq].
     ///
