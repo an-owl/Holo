@@ -376,6 +376,13 @@ impl PDUType {
     }
 }
 
+pub(super) trait PduHeader:
+    Send + Sync + Sized + zerocopy::IntoBytes + zerocopy::Immutable + zerocopy::KnownLayout + 'static
+{
+    fn header(&self) -> &CommonHeader;
+    fn header_mut(&mut self) -> &mut CommonHeader;
+}
+
 #[derive(Debug)]
 pub(crate) enum PduError {
     InvalidSize,
@@ -400,6 +407,16 @@ pub(crate) struct IcReq {
 
 pub(super) type IcResp = IcReq; // Currently these are identical
 
+impl PduHeader for IcReq {
+    fn header(&self) -> &CommonHeader {
+        &self.common_header
+    }
+
+    fn header_mut(&mut self) -> &mut CommonHeader {
+        &mut self.common_header
+    }
+}
+
 #[repr(C, packed)]
 #[derive(IntoBytes, KnownLayout, Immutable, TryFromBytes, Unaligned)]
 pub(crate) struct H2CTermReq {
@@ -407,6 +424,16 @@ pub(crate) struct H2CTermReq {
     fatal_error_status: ErrorStatus,
     fatal_error_information: u32,
     _reserved: [u8; 10],
+}
+
+impl PduHeader for H2CTermReq {
+    fn header(&self) -> &CommonHeader {
+        &self.common_header
+    }
+
+    fn header_mut(&mut self) -> &mut CommonHeader {
+        &mut self.common_header
+    }
 }
 
 #[repr(u16)]
@@ -458,11 +485,31 @@ pub(crate) struct CapsuleCmd {
     common_header: CommonHeader,
     pub(super) command_capsule_sqe: [u8; 64],
 }
+
+impl PduHeader for CapsuleCmd {
+    fn header(&self) -> &CommonHeader {
+        &self.common_header
+    }
+
+    fn header_mut(&mut self) -> &mut CommonHeader {
+        &mut self.common_header
+    }
+}
 #[repr(C, packed)]
 #[derive(IntoBytes, KnownLayout, Immutable, TryFromBytes, Unaligned)]
 pub(crate) struct CapsuleResp {
     common_header: CommonHeader,
     response: [u8; 16],
+}
+
+impl PduHeader for CapsuleResp {
+    fn header(&self) -> &CommonHeader {
+        &self.common_header
+    }
+
+    fn header_mut(&mut self) -> &mut CommonHeader {
+        &mut self.common_header
+    }
 }
 
 /// Data PDUs transfer data between the host and controller. The PDU defines a command ID which
@@ -509,6 +556,16 @@ pub(crate) struct H2CData {
     _reserved: [u8; 4],
 }
 
+impl PduHeader for H2CData {
+    fn header(&self) -> &CommonHeader {
+        &self.common_header
+    }
+
+    fn header_mut(&mut self) -> &mut CommonHeader {
+        &mut self.common_header
+    }
+}
+
 impl H2CData {
     pub(crate) fn is_last(&self) -> bool {
         self.common_header.flags.0 & 1 << 2 != 0
@@ -530,6 +587,17 @@ pub(crate) struct ReadyToTransfer {
     pub(super) requested_data_len: u32,
     _reserved: u32,
 }
+
+impl PduHeader for ReadyToTransfer {
+    fn header(&self) -> &CommonHeader {
+        &self.common_header
+    }
+
+    fn header_mut(&mut self) -> &mut CommonHeader {
+        &mut self.common_header
+    }
+}
+
 #[repr(C, packed)]
 #[derive(IntoBytes, KnownLayout, Immutable, TryFromBytes, Unaligned)]
 pub(crate) struct KdReq {
@@ -538,12 +606,32 @@ pub(crate) struct KdReq {
     discovery_record_entries: u16,
 }
 
+impl PduHeader for KdReq {
+    fn header(&self) -> &CommonHeader {
+        &self.common_header
+    }
+
+    fn header_mut(&mut self) -> &mut CommonHeader {
+        &mut self.common_header
+    }
+}
+
 #[repr(C, packed)]
 #[derive(IntoBytes, KnownLayout, Immutable, TryFromBytes, Unaligned)]
 pub(crate) struct KdResp {
     common_header: CommonHeader,
     kickstart_status: u8,
     failure_reason: u8,
+}
+
+impl PduHeader for KdResp {
+    fn header(&self) -> &CommonHeader {
+        &self.common_header
+    }
+
+    fn header_mut(&mut self) -> &mut CommonHeader {
+        &mut self.common_header
+    }
 }
 
 #[repr(C, packed)]
