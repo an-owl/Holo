@@ -188,7 +188,10 @@ impl PacketDataUnit {
             return Err(PduError::InvalidSize);
         }
 
-        let (header, data) = self.common_header.pdu_type.digest(&self.common_header.flags);
+        let (header, data) = self
+            .common_header
+            .pdu_type
+            .digest(&self.common_header.flags);
 
         if header {
             let header_end = self.common_header.header_len as usize - size_of::<CommonHeader>();
@@ -201,7 +204,7 @@ impl PacketDataUnit {
 
             if crc
                 != crc_fast::crc32_iscsi(
-                &(self.as_bytes()[..self.common_header.header_len as usize]),
+                    &(self.as_bytes()[..self.common_header.header_len as usize]),
                 )
             {
                 return Err(PduError::InvalidHeaderCRC);
@@ -215,7 +218,9 @@ impl PacketDataUnit {
             };
 
             if crc
-                != crc_fast::crc32_iscsi(&self.as_bytes()[self.common_header.data_offset as usize..])
+                != crc_fast::crc32_iscsi(
+                    &self.as_bytes()[self.common_header.data_offset as usize..],
+                )
             {
                 return Err(PduError::InvalidDataCRC);
             }
