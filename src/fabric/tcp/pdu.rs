@@ -263,12 +263,12 @@ pub(crate) enum PduData<'a> {
 #[repr(C, packed)]
 #[derive(TryFromBytes, KnownLayout, IntoBytes, Immutable, Unaligned)]
 pub(crate) struct CommonHeader {
-    pdu_type: PDUType,
-    flags: PduFlags,
+    pub(super) pdu_type: PDUType,
+    pub(super) flags: PduFlags,
     /// Length of the PDU header in bytes. (not including the header digest)
-    header_len: u8,
-    data_offset: u8,
-    pdu_length: u32,
+    pub(super) header_len: u8,
+    pub(super) data_offset: u8,
+    pub(super) pdu_length: u32,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, TryFromBytes, KnownLayout, IntoBytes, Immutable)]
@@ -336,10 +336,10 @@ pub(crate) enum PDUType {
 }
 
 #[derive(TryFromBytes, KnownLayout, IntoBytes, Immutable)]
-struct PduFlags(u8);
+pub(super) struct PduFlags(u8);
 
 impl PDUType {
-    const fn digest(&self, flags: &PduFlags) -> (bool, bool) {
+    pub(super) const fn digest(&self, flags: &PduFlags) -> (bool, bool) {
         let t = flags.0 | 3;
         match (self, t) {
             (
@@ -393,7 +393,7 @@ pub(crate) struct IcReq {
     _reserved: [u8; 112],
 }
 
-type IcResp = IcReq; // Currently these are identical
+pub(super) type IcResp = IcReq; // Currently these are identical
 
 #[repr(C, packed)]
 #[derive(IntoBytes, KnownLayout, Immutable, TryFromBytes, Unaligned)]
@@ -451,7 +451,7 @@ pub(crate) type C2HTermReq = H2CTermReq;
 #[derive(IntoBytes, KnownLayout, Immutable, TryFromBytes, Unaligned)]
 pub(crate) struct CapsuleCmd {
     common_header: CommonHeader,
-    command_capsule_sqe: [u8; 64],
+    pub(super) command_capsule_sqe: [u8; 64],
 }
 #[repr(C, packed)]
 #[derive(IntoBytes, KnownLayout, Immutable, TryFromBytes, Unaligned)]
@@ -483,8 +483,8 @@ pub(crate) struct CapsuleResp {
 #[derive(IntoBytes, KnownLayout, Immutable, TryFromBytes, Unaligned)]
 pub(crate) struct H2CData {
     common_header: CommonHeader,
-    command_capsule_id: u16,
-    transfer_tag: u16,
+    pub(super) command_capsule_id: u16,
+    pub(super) transfer_tag: u16,
     /// Indicates the position in the buffer that this PDU's data should be placed.
     ///
     /// ## Example
@@ -499,8 +499,8 @@ pub(crate) struct H2CData {
     /// * PDU `c` has a data offset of `20` and a data length of 5.
     ///
     /// The resulting buffer is 25 bytes with all PDUs indicating where their own data shall be placed.
-    data_offset: u32,
-    data_length: u32,
+    pub(super) data_offset: u32,
+    pub(super) data_length: u32,
     _reserved: [u8; 4],
 }
 
@@ -519,10 +519,10 @@ type C2HData = H2CData;
 #[derive(IntoBytes, KnownLayout, Immutable, TryFromBytes, Unaligned)]
 pub(crate) struct ReadyToTransfer {
     common_header: CommonHeader,
-    capsule_id: u16,
-    transfer_tag: u16,
-    data_offset: u32,
-    requested_data_len: u32,
+    pub(super) capsule_id: u16,
+    pub(super) transfer_tag: u16,
+    pub(super) data_offset: u32,
+    pub(super) requested_data_len: u32,
     _reserved: u32,
 }
 #[repr(C, packed)]
@@ -553,19 +553,19 @@ pub(crate) struct KickstartRecord {
 
 #[repr(C)]
 #[derive(IntoBytes, KnownLayout, Immutable, FromBytes)]
-struct NvmeQualifiedName([u8; 256]);
+pub(crate) struct NvmeQualifiedName([u8; 256]);
 
-const IC_REQ_LEN: usize = 128;
-const IC_RESP_LEN: usize = 128;
-const H2C_TERM_REQ_LEN: usize = 24;
-const C2H_TERM_REQ_LEN: usize = 24;
-const CAPSULE_CMD_LEN: usize = 72;
-const CAPSULE_RESP_LEN: usize = 24;
-const H2C_DATA_LEN: usize = 24;
-const C2H_DATA_LEN: usize = 24;
-const R2T_LEN: usize = 24;
-const KD_REQ_LEN: usize = 12;
-const KD_RESP_LEN: usize = 10;
+pub(super) const IC_REQ_LEN: usize = 128;
+pub(super) const IC_RESP_LEN: usize = 128;
+pub(super) const H2C_TERM_REQ_LEN: usize = 24;
+pub(super) const C2H_TERM_REQ_LEN: usize = 24;
+pub(super) const CAPSULE_CMD_LEN: usize = 72;
+pub(super) const CAPSULE_RESP_LEN: usize = 24;
+pub(super) const H2C_DATA_LEN: usize = 24;
+pub(super) const C2H_DATA_LEN: usize = 24;
+pub(super) const R2T_LEN: usize = 24;
+pub(super) const KD_REQ_LEN: usize = 12;
+pub(super) const KD_RESP_LEN: usize = 10;
 
 #[cfg(test)]
 mod tests {
