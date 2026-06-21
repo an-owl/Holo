@@ -547,6 +547,25 @@ impl PduHeader for H2CTermReq {
     }
 }
 
+impl H2CTermReq {
+    pub(super) fn get_error(&self) -> BigErrorStatus {
+        match self.fatal_error_status {
+            ErrorStatus::InvalidPduHeaderField => {
+                BigErrorStatus::InvalidPduHeaderField(self.fatal_error_information)
+            }
+            ErrorStatus::PduSequenceError => BigErrorStatus::PduSequenceError,
+            ErrorStatus::HeaderDigestError => {
+                BigErrorStatus::HeaderDigestError(self.fatal_error_information)
+            }
+            ErrorStatus::DataTransferOutOfRange => BigErrorStatus::DataTransferOutOfRange,
+            ErrorStatus::LimitExceeded => BigErrorStatus::LimitExceeded,
+            ErrorStatus::UnsupportedParameter => {
+                BigErrorStatus::UnsupportedParameter(self.fatal_error_information)
+            }
+        }
+    }
+}
+
 #[repr(u16)]
 #[derive(IntoBytes, KnownLayout, Immutable, TryFromBytes)]
 enum ErrorStatus {
