@@ -299,7 +299,7 @@ pub(crate) enum PduData<'a> {
 }
 
 #[repr(C, packed)]
-#[derive(TryFromBytes, KnownLayout, IntoBytes, Immutable, Unaligned)]
+#[derive(TryFromBytes, KnownLayout, IntoBytes, Immutable, Unaligned, Debug)]
 pub(crate) struct CommonHeader {
     pub(super) pdu_type: PDUType,
     pub(super) flags: PduFlags,
@@ -373,7 +373,7 @@ pub(crate) enum PDUType {
     KDResp = 0x0B,
 }
 
-#[derive(TryFromBytes, KnownLayout, IntoBytes, Immutable)]
+#[derive(TryFromBytes, KnownLayout, IntoBytes, Immutable, Debug, Copy, Clone)]
 pub(super) struct PduFlags(u8);
 
 impl PDUType {
@@ -567,7 +567,7 @@ impl H2CTermReq {
 }
 
 #[repr(u16)]
-#[derive(IntoBytes, KnownLayout, Immutable, TryFromBytes)]
+#[derive(IntoBytes, KnownLayout, Immutable, TryFromBytes, Debug, Clone, Copy, PartialEq, Eq)]
 enum ErrorStatus {
     /// An invalid field in the transport header was detected.
     InvalidPduHeaderField = 1,
@@ -594,7 +594,7 @@ enum ErrorStatus {
 ///
 /// Contains values for the `fatal_error_information` field.
 #[repr(u32)]
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialOrd, PartialEq)]
 pub(super) enum BigErrorStatus {
     /// Indicates the field (as an offset in bytes) that caused the error.
     /// If multiple errors occurred then this indicates the first instance of the error.
