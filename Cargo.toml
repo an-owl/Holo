@@ -4,6 +4,16 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+anyhow = "1.0.102"
 bitflags = "2.13"
 crc-fast = "1.10"
+tokio = { version = "1.52.3", features = ["net", "fs", "tracing", "io-util", "sync", "rt-multi-thread", "macros", "rt"] }
+futures-util = "0.3.32"
+toml = "1.1"
+tracing = "0.1.44"
+tracing-subscriber = "0.3.23"
+serde = { version = "1.0.228", features = ["derive"] }
 zerocopy = { version = "0.8", features = ["derive"] }
+
+[dev-dependencies]
+rand = "0.10.1"
