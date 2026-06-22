@@ -1,1 +1,582 @@
+use crate::fabric::tcp::pdu::{BigErrorStatus, CommonHeader, Header, PDUType, PduHeader};
+use crate::fabric::{FabricError, FabricInit, FabricManagement, Message, Port, PortInformation};
+use anyhow::{anyhow, bail};
+use futures_util::FutureExt;
+use futures_util::future::BoxFuture;
+use serde::Deserialize;
+use std::fmt::Debug;
+use std::future::Future;
+use std::io::{IoSlice, IoSliceMut};
+use std::mem::offset_of;
+use std::net::{IpAddr, SocketAddr};
+use std::num::NonZero;
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use toml::Table;
+use tracing::{Instrument, debug, error, info, instrument, span, trace, warn};
+use zerocopy::try_transmute;
+
 mod pdu;
+
+const TCP_DEFAULT_PORT: u16 = 4420;
+pub const TCP_NAME: &str = "tcp";
+
+/// Default granularity for data buffers.
+const BUFFER_PAGE_SIZE: usize = 1 << 16; // 64KiB
+
+pub struct TcpManager {
+    ip_addr: IpAddr,
+    ports: tokio::sync::RwLock<Vec<TcpListener>>,
+}
+
+impl FabricManagement for TcpManager {
+    fn connect(&self) -> BoxFuture<'_, anyhow::Result<Box<dyn Port>>> {
+        /// Polls all listeners to check for inbound connections, returning the first result and
+        /// index of the listener.
+        struct TcpManagerConnectFuture<'a>(&'a [TcpListener]);
+
+        impl<'a> Future for TcpManagerConnectFuture<'a> {
+            type Output = (std::io::Result<(TcpStream, SocketAddr)>, usize);
+
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+                for (i, listener) in self.0.iter().enumerate() {
+                    match listener.poll_accept(cx) {
+                        Poll::Pending => {}
+                        Poll::Ready(rc) => return Poll::Ready((rc, i)),
+                    }
+                }
+
+                Poll::Pending
+            }
+        }
+
+        async {
+            span!(tracing::Level::INFO, "TcpManager::connect");
+            let ports = self.ports.read().await;
+            let (result, index) = TcpManagerConnectFuture(&*ports).await;
+            drop(ports);
+            return match result {
+                Ok((socket, port)) => {
+                    info!("TCP inbound connection from {}", port);
+                    let port = Box::new(TcpPort::new(port, socket)) as Box<dyn Port>;
+                    self.ports.write().await.remove(index);
+                    Ok(port)
+                }
+                Err(e) => {
+                    let port = self.ports.write().await.remove(index);
+                    error!(
+                        "TCP listener encountered an error: {} on {:?}",
+                        e,
+                        port.local_addr()
+                    );
+                    Err(anyhow!(e))
+                }
+            };
+        }
+        .boxed()
+    }
+}
+
+impl FabricInit for TcpManager {
+    fn init(config: &Table) -> anyhow::Result<Self> {
+        span!(tracing::Level::TRACE, "TCP-init");
+        let toml = config
+            .get(TCP_NAME)
+            .ok_or(anyhow!("No TCP configuration"))?;
+        let config: TcpFabricConfig = toml::from_str(&toml.as_table().unwrap().to_string())?;
+        info!("Configuring TCP fabric for {}", config.ip);
+
+        let listeners = if config.port.len() == 0 {
+            warn!("No TCP port specified, using default");
+            Vec::from([TcpListener::from_std(std::net::TcpListener::bind((
+                config.ip,
+                TCP_DEFAULT_PORT,
+            ))?)?])
+        } else {
+            let mut v = Vec::with_capacity(config.port.len());
+            for i in config.port.iter() {
+                trace!("Initialized port {}", i);
+                // Todo: How should errors be handled?
+                let listener = std::net::TcpListener::bind((config.ip, *i))?;
+                listener.set_nonblocking(true)?;
+                v.push(TcpListener::from_std(listener)?)
+            }
+            v
+        };
+
+        Ok(Self {
+            ip_addr: config.ip,
+            ports: tokio::sync::RwLock::new(listeners),
+        })
+    }
+}
+
+pub struct TcpPort {
+    address: SocketAddr,
+    stream: TcpStream,
+
+    header_digest_enable: std::sync::atomic::AtomicBool,
+    data_digest_enable: std::sync::atomic::AtomicBool,
+
+    maximum_r2t: std::sync::atomic::AtomicU32,
+    data_alignment: std::sync::atomic::AtomicU8,
+}
+
+impl TcpPort {
+    fn new(address: SocketAddr, stream: TcpStream) -> Self {
+        Self {
+            address,
+            stream,
+
+            header_digest_enable: std::sync::atomic::AtomicBool::new(false),
+            data_digest_enable: std::sync::atomic::AtomicBool::new(false),
+
+            maximum_r2t: std::sync::atomic::AtomicU32::new(0),
+            data_alignment: std::sync::atomic::AtomicU8::new(4u8),
+        }
+    }
+
+    /// Sets the maximum outstanding R2T threshold.
+    fn set_r2t(&self, r2t: NonZero<u32>) {
+        self.maximum_r2t
+            .store(r2t.get(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Gets the maximum outstanding R2T PDU count.
+    ///
+    /// # Panics
+    ///
+    /// If the maximum R2T field has not been set then this fn will panic.
+    ///
+    /// ## Panic Justification
+    ///
+    /// Panicking on this is justified because there should not be any situation where this value
+    /// is needed before the fabric is connected.
+    fn get_r2t(&self) -> NonZero<u32> {
+        let raw = self.maximum_r2t.load(std::sync::atomic::Ordering::Relaxed);
+        let Some(n) = NonZero::new(raw) else {
+            panic!("Maximum outstanding R2T not set")
+        };
+        n
+    }
+
+    /// Updates the data alignment.
+    ///
+    /// The alignment will only be updated if `alignment` is greater than the existing alignment.
+    ///
+    /// # Panics
+    ///
+    /// If `alignment` is not aligned to `4`, this fn will panic
+    fn change_alignment(&self, alignment: NonZero<u8>) {
+        //
+        assert_eq!(alignment.get() & 3, 0, "Invalid alignment");
+        self.data_alignment.store(
+            self.data_alignment
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .max(alignment.get()),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// Returns the configured data alignment.
+    fn get_alignment(&self) -> NonZero<u8> {
+        let Some(raw) = NonZero::new(
+            self.data_alignment
+                .load(std::sync::atomic::Ordering::Relaxed),
+        ) else {
+            unreachable!() // This is never smaller than usize
+        };
+        raw
+    }
+
+    /// Returns whether the fabric is connected.
+    fn is_connected(&self) -> bool {
+        // A zero in this field is illegal for a configured port.
+        self.maximum_r2t.load(std::sync::atomic::Ordering::Relaxed) != 0
+    }
+
+    /// Attempts to bringup the connection and bringup the port configuration.
+    ///
+    /// Closes the connection on failure and returns an error.
+    #[instrument(skip(self))]
+    async fn fabric_connect(&mut self) -> anyhow::Result<()> {
+        let mut ic_buffer = [0u8; pdu::IC_REQ_LEN];
+
+        match futures_util::poll!(pin!(self.stream.readable())) {
+            Poll::Pending => futures_util::pending!(),
+            Poll::Ready(_) => {}
+        }
+
+        match self
+            .stream
+            .try_read_vectored(&mut [IoSliceMut::new(&mut ic_buffer)])
+        {
+            Ok(pdu::IC_REQ_LEN) => {
+                debug!("Got PDU {:?}", ic_buffer);
+
+                let Ok((pdu, _)): Result<(&pdu::PacketDataUnit, _), _> =
+                    zerocopy::TryFromBytes::try_ref_from_prefix(ic_buffer.as_ref())
+                else {
+                    todo!("Send close request and throw error")
+                };
+
+                match pdu.get_header() {
+                    Ok(Header::IcReq(req)) => {
+                        let (hdgst, ddgst) = req.get_digest();
+                        let pfv = req.pdu_format_version;
+                        if pfv > pdu::PDU_FORMAT_VERSION {
+                            error!("Unknown PDU format version {pfv}");
+                            todo!()
+                        }
+
+                        trace!("PDU version {pfv}",);
+                        trace!("Header digest set to {}", hdgst);
+                        self.header_digest_enable
+                            .fetch_or(hdgst, std::sync::atomic::Ordering::Relaxed);
+                        trace!("Data digest set to {}", ddgst);
+                        self.data_digest_enable
+                            .fetch_or(ddgst, std::sync::atomic::Ordering::Relaxed);
+
+                        self.set_r2t(req.get_max_r2t());
+                        let r2t = self.get_r2t();
+                        trace!("R2T set to {}", r2t);
+
+                        match req.get_alignment() {
+                            Ok(v) => self.change_alignment(v),
+                            Err(_) => todo!(),
+                        };
+
+                        let digest = (
+                            self.header_digest_enable
+                                .load(std::sync::atomic::Ordering::Relaxed),
+                            self.data_digest_enable
+                                .load(std::sync::atomic::Ordering::Relaxed),
+                        );
+                        let mut response = pdu::IcResp::new(
+                            digest,
+                            req.pdu_format_version.min(pdu::PDU_FORMAT_VERSION),
+                            self.get_alignment(),
+                            self.get_r2t(),
+                        );
+
+                        self.send_pdu(&mut response, &[]).await?;
+                        Ok(())
+                    }
+                    Ok(header) => {
+                        let mut error = BigErrorStatus::PduSequenceError.into_term_request(header);
+                        self.send_pdu(&mut error.0, error.1).await?;
+                        bail!("Pdu sequence error");
+                    }
+                    Err(_) => {
+                        debug!("IcReq is invalid; closing fabric");
+                        // Dont send error, no PDU to use.
+                        bail!("Received bad PDU during connection");
+                    }
+                }
+            }
+            Ok(_n) => {
+                todo!("Invalid format for PDU, throw error")
+            }
+            Err(_e) => {
+                todo!("Transport error: Give up?")
+            }
+        }
+    }
+
+    async fn send_pdu<'a, H: PduHeader>(
+        &mut self,
+        header: &mut H,
+        data: &'a [u8],
+    ) -> anyhow::Result<()> {
+        let mut lead_len = header.header().header_len;
+        if self
+            .header_digest_enable
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            lead_len += 4;
+        };
+        let pad_size = lead_len.next_multiple_of(self.get_alignment().get()) - lead_len;
+        let pad = vec![0u8; pad_size as usize];
+
+        self.send_data(&mut [
+            IoSlice::new(header.as_bytes()),
+            IoSlice::new(&*pad),
+            IoSlice::new(data),
+        ])
+        .await?;
+        Ok(())
+    }
+
+    async fn send_data<'a>(&mut self, mut data: &'a mut [IoSlice<'a>]) -> anyhow::Result<()> {
+        while !data.is_empty() {
+            let count = self.stream.write_vectored(data).await?;
+            IoSlice::advance_slices(&mut data, count);
+        }
+        Ok(())
+    }
+
+    async fn send_error(&mut self, error: BigErrorStatus, err_pdu: &[u8]) -> anyhow::Result<()> {
+        let (mut term_req, err_pdu) = error.into_term_request_with_bytes(err_pdu);
+        self.send_pdu(&mut term_req, err_pdu).await?;
+        Ok(())
+    }
+}
+
+impl Port for TcpPort {
+    fn receive(&mut self) -> BoxFuture<'_, anyhow::Result<Message>> {
+        let span = span!(
+            tracing::Level::TRACE,
+            "TcpPort::receive",
+            port = %self.address
+        );
+        async {
+            if !self.is_connected() {
+                self.fabric_connect().await?
+            }
+
+            let mut pdu = PduReceiver::receive(&mut self.stream).await?;
+            let (hdgst, ddgst) = pdu.get_digest();
+
+            match (
+                self.header_digest_enable
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                hdgst,
+            ) {
+                (true, Some(gst)) => {
+                    let crc = crc_fast::crc32_iscsi(&pdu.header);
+                    if crc != u32::from_le_bytes(gst) {
+                        todo!("Digest fail, throw error")
+                    }
+                }
+                (false, None) => {}
+                _ => todo!("Invalid digest state, throw error"),
+            }
+            match (
+                self.data_digest_enable
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                ddgst,
+            ) {
+                (true, Some(gst)) => {
+                    let crc = crc_fast::crc32_iscsi(&pdu.header);
+                    if crc != u32::from_le_bytes(gst) {
+                        // This is different
+                        todo!("Digest fail, indicate error")
+                    }
+                }
+                (false, None) => {}
+                _ => todo!("Invalid digest state, throw error"),
+            }
+
+            match pdu.header() {
+                Ok(Header::H2cTermReq(term_req)) => {
+                    let err = term_req.get_error();
+                    error!("Received H2CTermReq: {err:?}");
+                    return Ok(Message::FabricError(FabricError::Shutdown));
+                }
+                Ok(Header::H2cCommand(command)) => {
+                    return Ok(Message::Capsule {
+                        command: command.command_capsule_sqe,
+                        command_data: core::mem::take(&mut pdu.data),
+                    });
+                }
+                Ok(Header::H2CData(data)) => todo!(),
+
+                Ok(Header::KdReq(_)) => todo!("What the hell am I supposed to do with this?"),
+
+                Err(e) => {
+                    let Ok((common, _)): Result<(&CommonHeader, _), _> =
+                        zerocopy::TryFromBytes::try_ref_from_prefix(&pdu.header)
+                    else {
+                        unreachable!() // PduReceiver will only ever contain valid CommonHeader's
+                    };
+                    let header_data =
+                        &pdu.header[..(common.header_len as usize).min(pdu::IC_REQ_LEN)];
+                    error!("Failed to parse PDU header {:?}", common);
+                    error!("{:?}", header_data);
+                    self.send_error(e, header_data).await?;
+                    return Ok(Message::FabricError(FabricError::HostShutdown));
+                }
+                e => todo!("Return PduSequence Error"),
+            };
+        }
+        .instrument(span)
+        .boxed()
+    }
+
+    fn send(&mut self, _message: &[u8]) -> BoxFuture<'_, anyhow::Result<()>> {
+        todo!()
+    }
+
+    fn receive_data(&mut self, command: u16, count: u64) -> anyhow::Result<()> {
+        todo!()
+    }
+
+    fn disconnect(self) -> BoxFuture<'static, anyhow::Result<()>> {
+        todo!()
+    }
+
+    fn port_info(&self) -> PortInformation {
+        PortInformation {
+            transport: TCP_NAME,
+            traddr: self.address.ip().to_string(),
+            trsvcid: self.address.port().to_string(),
+        }
+    }
+}
+
+#[derive(Deserialize, Debug)]
+struct TcpFabricConfig {
+    ip: IpAddr,
+    port: Vec<u16>,
+}
+
+struct PduReceiver {
+    /// Contains the PDU header.
+    header: [u8; pdu::IC_REQ_LEN],
+    header_digest: [u8; 4],
+    data: Box<[u8]>,
+    data_digest: [u8; 4],
+}
+
+impl PduReceiver {
+    const fn new_uninit() -> std::mem::MaybeUninit<Self> {
+        std::mem::MaybeUninit::uninit()
+    }
+
+    /// Receive a single PDU from `stream`
+    #[inline(always)]
+    #[instrument(skip_all)]
+    async fn receive(stream: &mut TcpStream) -> anyhow::Result<Self> {
+        let mut this = Self::new_uninit();
+        let ptr = this.as_mut_ptr();
+        let header_buffer = unsafe { &mut (*ptr).header };
+
+        let init_read_size = size_of::<CommonHeader>();
+        // We use read_exact here because the data is fucking useless until we have at-least a full header
+        stream
+            .read_exact(&mut header_buffer[..init_read_size])
+            .await?;
+        let ptr = this.as_mut_ptr();
+
+        // Split buffer so we can keep the common header and write to the rest of it.
+        let (common, tail) = header_buffer.split_at_mut(init_read_size);
+        let header: &CommonHeader =
+            zerocopy::TryFromBytes::try_ref_from_bytes(&common[0..init_read_size]).inspect_err(
+                |e| error!("Failed to get common header for PDU {e:?}; Did I miss some babble?"),
+            )?;
+        trace!("PDU common header {:?}", header);
+
+        let (hdgst, ddgst) = header.pdu_type.digest(&header.flags);
+        trace!("HDGST: {hdgst}, DDGST: {ddgst}");
+
+        let header_size = match header.pdu_type {
+            PDUType::IcReq => pdu::IC_REQ_LEN,
+            PDUType::IcResp => pdu::IC_RESP_LEN,
+            PDUType::H2CTermReq => pdu::H2C_TERM_REQ_LEN,
+            PDUType::C2HTermReq => pdu::C2H_TERM_REQ_LEN,
+            PDUType::CapsuleCmd => pdu::CAPSULE_CMD_LEN,
+            PDUType::CapsuleResp => pdu::CAPSULE_RESP_LEN,
+            PDUType::H2CData => pdu::H2C_DATA_LEN,
+            PDUType::C2HData => pdu::C2H_DATA_LEN,
+            PDUType::R2T => pdu::R2T_LEN,
+            PDUType::KDReq => pdu::KD_REQ_LEN,
+            PDUType::KDResp => pdu::KD_RESP_LEN,
+        };
+
+        let header_tail = &mut tail[..header_size - init_read_size];
+        trace!("Header tail size {}", header_size - init_read_size);
+        let hdgst_buff = if hdgst {
+            unsafe { &mut (&mut (*ptr).header_digest)[..] }
+        } else {
+            &mut []
+        };
+
+        let mut dump = [0u8; 128];
+
+        // Padding is only included when there is data too.
+        let head_total = header.header_len as usize + (4 * hdgst as usize);
+        let pad_len = if head_total == header.pdu_length as usize {
+            0
+        } else {
+            (header.data_offset as usize - (4 * hdgst as usize)) - header.header_len as usize
+        };
+        trace!("Pading length {}", pad_len);
+        let pad = &mut dump[..pad_len];
+
+        // Determine the exact size of the data and allocate an exact sized Vec to store it.
+        let data_len = if head_total == header.pdu_length as usize {
+            0
+        } else {
+            header.pdu_length as usize - header.data_offset as usize
+        };
+
+        trace!("Data length {data_len}");
+        let mut data = Vec::with_capacity(data_len);
+        // SAFETY: This is safe, the capacity is always set to `data_len`
+        unsafe { data.set_len(data_len) };
+        let mut data = data.into_boxed_slice();
+
+        let ddgst_buff = if ddgst {
+            unsafe { &mut (&mut (*ptr).header_digest)[..] }
+        } else {
+            &mut []
+        };
+
+        let vector = &mut super::iovec![mut: header_tail, hdgst_buff, pad, &mut data, ddgst_buff];
+
+        while !vector.is_empty() {
+            stream.readable().await?;
+            let len = stream.try_read_vectored(vector)?;
+            IoSliceMut::advance_slices(&mut &mut vector[..], len);
+            trace!("Read {len} bytes");
+        }
+        let ptr = this.as_mut_ptr();
+
+        unsafe { (&raw mut (*ptr).data).write(data) };
+        // SAFETY: All fields have either been initialized or are otherwise valid or disabled.
+        Ok(unsafe { this.assume_init() })
+    }
+
+    /// Fetches the [PDUType] that `self` contains.
+    ///
+    /// This will never fail, `Self` Ensures that the PDU type is valid.
+    fn header_type(&self) -> PDUType {
+        let Ok(t) = try_transmute!(self.header[0]) else {
+            panic!("Invalid PDU type");
+        };
+        t
+    }
+
+    /// Returns the digest fields (if they are present) as `(hdgst,ddgst)`.
+    ///
+    /// Note: If a digest is present when it is not enabled by the fabric then the fabric should
+    /// return [BigErrorStatus::InvalidPduHeaderField] indicating the `CommonHeader.flags` field.
+    fn get_digest(&self) -> (Option<[u8; 4]>, Option<[u8; 4]>) {
+        let Ok((header, _)): Result<(&CommonHeader, _), _> =
+            zerocopy::TryFromBytes::try_ref_from_prefix(&self.header)
+        else {
+            panic!("Invalid PDU header");
+        };
+
+        let (hdgst, ddgst) = header.pdu_type.digest(&header.flags);
+        (
+            hdgst.then(|| self.header_digest),
+            ddgst.then(|| self.data_digest),
+        )
+    }
+
+    /// Returns the data header from the PDU
+    fn header(&self) -> Result<Header<'_>, BigErrorStatus> {
+        let Ok((raw_pdu, _)): Result<(&pdu::PacketDataUnit, _), _> =
+            zerocopy::TryFromBytes::try_ref_from_prefix(&self.header)
+        else {
+            // Note: This is the only field that can currently cause this to fail.
+            return Err(BigErrorStatus::InvalidPduHeaderField(
+                offset_of!(CommonHeader, pdu_type) as u32,
+            ));
+        };
+        raw_pdu.get_header()
+    }
+}
