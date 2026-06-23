@@ -527,24 +527,12 @@ impl PduReceiver {
         };
 
         let mut dump = [0u8; 128];
-
-        // Padding is only included when there is data too.
-        let head_total = header.header_len as usize + (4 * hdgst as usize);
-        let pad_len = if head_total == header.pdu_length as usize {
-            0
-        } else {
-            (header.data_offset as usize - (4 * hdgst as usize)) - header.header_len as usize
-        };
+        let pad_len = { header.data_offset as usize - (4 * hdgst as usize) };
         trace!("Pading length {}", pad_len);
         let pad = &mut dump[..pad_len];
 
         // Determine the exact size of the data and allocate an exact sized Vec to store it.
-        let data_len = if head_total == header.pdu_length as usize {
-            0
-        } else {
-            header.pdu_length as usize - header.data_offset as usize
-        };
-
+        let data_len = header.pdu_length as usize - header.data_offset as usize;
         trace!("Data length {data_len}");
         let mut data = Vec::with_capacity(data_len);
         // SAFETY: This is safe, the capacity is always set to `data_len`
