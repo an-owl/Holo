@@ -126,6 +126,8 @@ pub struct TcpPort {
 
     maximum_r2t: std::sync::atomic::AtomicU32,
     data_alignment: std::sync::atomic::AtomicU8,
+
+    data: DataHopper,
 }
 
 impl TcpPort {
@@ -139,6 +141,7 @@ impl TcpPort {
 
             maximum_r2t: std::sync::atomic::AtomicU32::new(0),
             data_alignment: std::sync::atomic::AtomicU8::new(4u8),
+            data: DataHopper::new(),
         }
     }
 
@@ -326,6 +329,23 @@ impl TcpPort {
         self.send_pdu(&mut term_req, err_pdu).await?;
         Ok(())
     }
+
+    /// Requests data from the host,
+    /// until either all outstanding data has been requested or the MAXT2T is reached.
+    async fn request_transfer(&mut self) -> anyhow::Result<()> {
+        while let Some(mut pdu) = self.try_request_transfer() {
+            self.send_pdu(&mut pdu, &[]).await?;
+        }
+        Ok(())
+    }
+
+    fn try_request_transfer(&mut self) -> Option<ReadyToTransfer> {
+        if self.maximum_r2t.load(std::sync::atomic::Ordering::Relaxed) < self.data.outstanding_r2t {
+            self.data.request_data()
+        } else {
+            None
+        }
+    }
 }
 
 impl Port for TcpPort {
@@ -340,70 +360,78 @@ impl Port for TcpPort {
                 self.fabric_connect().await?
             }
 
-            let mut pdu = PduReceiver::receive(&mut self.stream).await?;
-            let (hdgst, ddgst) = pdu.get_digest();
+            loop {
+                self.request_transfer().await?;
+                let mut pdu = PduReceiver::receive(&mut self.stream).await?;
+                let (hdgst, ddgst) = pdu.get_digest();
 
-            match (
-                self.header_digest_enable
-                    .load(std::sync::atomic::Ordering::Relaxed),
-                hdgst,
-            ) {
-                (true, Some(gst)) => {
-                    let crc = crc_fast::crc32_iscsi(&pdu.header);
-                    if crc != u32::from_le_bytes(gst) {
-                        todo!("Digest fail, throw error")
+                match (
+                    self.header_digest_enable
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    hdgst,
+                ) {
+                    (true, Some(gst)) => {
+                        let crc = crc_fast::crc32_iscsi(&pdu.header);
+                        if crc != u32::from_le_bytes(gst) {
+                            todo!("Digest fail, throw error")
+                        }
                     }
+                    (false, None) => {}
+                    _ => todo!("Invalid digest state, throw error"),
                 }
-                (false, None) => {}
-                _ => todo!("Invalid digest state, throw error"),
-            }
-            match (
-                self.data_digest_enable
-                    .load(std::sync::atomic::Ordering::Relaxed),
-                ddgst,
-            ) {
-                (true, Some(gst)) => {
-                    let crc = crc_fast::crc32_iscsi(&pdu.header);
-                    if crc != u32::from_le_bytes(gst) {
-                        // This is different
-                        todo!("Digest fail, indicate error")
+                match (
+                    self.data_digest_enable
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    ddgst,
+                ) {
+                    (true, Some(gst)) => {
+                        let crc = crc_fast::crc32_iscsi(&pdu.header);
+                        if crc != u32::from_le_bytes(gst) {
+                            todo!("Digest fail, poison command")
+                        }
                     }
+                    (false, None) => {}
+                    _ => todo!("Invalid digest state, throw error"),
                 }
-                (false, None) => {}
-                _ => todo!("Invalid digest state, throw error"),
+
+                match pdu.header() {
+                    Ok(Header::H2cTermReq(term_req)) => {
+                        let err = term_req.get_error();
+                        error!("Received H2CTermReq: {err:?}");
+                        return Ok(Message::FabricError(FabricError::Shutdown));
+                    }
+                    Ok(Header::H2cCommand(command)) => {
+                        return Ok(Message::Capsule {
+                            command: command.command_capsule_sqe,
+                            command_data: core::mem::take(&mut pdu.data),
+                        });
+                    }
+                    Ok(Header::H2CData(_)) => match self.data.receive(&mut pdu) {
+                        Ok(Some(message)) => {
+                            return Ok(message);
+                        }
+                        Ok(None) => continue, // Take no action, wait for more data/context
+                        Err(_) => todo!(),
+                    },
+
+                    Ok(Header::KdReq(_)) => todo!("What the hell am I supposed to do with this?"),
+
+                    Err(e) => {
+                        let Ok((common, _)): Result<(&CommonHeader, _), _> =
+                            zerocopy::TryFromBytes::try_ref_from_prefix(&pdu.header)
+                        else {
+                            unreachable!() // PduReceiver will only ever contain valid CommonHeader's
+                        };
+                        let header_data =
+                            &pdu.header[..(common.header_len as usize).min(pdu::IC_REQ_LEN)];
+                        error!("Failed to parse PDU header {:?}", common);
+                        error!("{:?}", header_data);
+                        self.send_error(e, header_data).await?;
+                        return Ok(Message::FabricError(FabricError::HostShutdown));
+                    }
+                    e => todo!("Return PduSequence Error"),
+                };
             }
-
-            match pdu.header() {
-                Ok(Header::H2cTermReq(term_req)) => {
-                    let err = term_req.get_error();
-                    error!("Received H2CTermReq: {err:?}");
-                    return Ok(Message::FabricError(FabricError::Shutdown));
-                }
-                Ok(Header::H2cCommand(command)) => {
-                    return Ok(Message::Capsule {
-                        command: command.command_capsule_sqe,
-                        command_data: core::mem::take(&mut pdu.data),
-                    });
-                }
-                Ok(Header::H2CData(data)) => todo!(),
-
-                Ok(Header::KdReq(_)) => todo!("What the hell am I supposed to do with this?"),
-
-                Err(e) => {
-                    let Ok((common, _)): Result<(&CommonHeader, _), _> =
-                        zerocopy::TryFromBytes::try_ref_from_prefix(&pdu.header)
-                    else {
-                        unreachable!() // PduReceiver will only ever contain valid CommonHeader's
-                    };
-                    let header_data =
-                        &pdu.header[..(common.header_len as usize).min(pdu::IC_REQ_LEN)];
-                    error!("Failed to parse PDU header {:?}", common);
-                    error!("{:?}", header_data);
-                    self.send_error(e, header_data).await?;
-                    return Ok(Message::FabricError(FabricError::HostShutdown));
-                }
-                e => todo!("Return PduSequence Error"),
-            };
         }
         .instrument(span)
         .boxed()
@@ -414,7 +442,8 @@ impl Port for TcpPort {
     }
 
     fn receive_data(&mut self, command: u16, count: u64) -> anyhow::Result<()> {
-        todo!()
+        self.data.allocate(command, count as u32);
+        Ok(())
     }
 
     fn disconnect(self) -> BoxFuture<'static, anyhow::Result<()>> {
