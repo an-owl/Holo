@@ -58,7 +58,9 @@ impl PacketDataUnit {
             PDUType::IcResp => {
                 if len == IC_RESP_LEN {
                     Ok(Header::IcResp(
-                        TryFromBytes::try_ref_from_bytes(self.as_bytes()).map_err(map_pdu_err)?,
+                        TryFromBytes::try_ref_from_prefix(self.as_bytes())
+                            .map_err(map_pdu_err)?
+                            .0,
                     ))
                 } else {
                     Err(BigErrorStatus::InvalidPduHeaderField(
@@ -69,7 +71,9 @@ impl PacketDataUnit {
             PDUType::H2CTermReq => {
                 if len == H2C_TERM_REQ_LEN {
                     Ok(Header::H2cTermReq(
-                        TryFromBytes::try_ref_from_bytes(self.as_bytes()).map_err(map_pdu_err)?,
+                        TryFromBytes::try_ref_from_prefix(self.as_bytes())
+                            .map_err(map_pdu_err)?
+                            .0,
                     ))
                 } else {
                     Err(BigErrorStatus::InvalidPduHeaderField(
@@ -80,7 +84,9 @@ impl PacketDataUnit {
             PDUType::C2HTermReq => {
                 if len == C2H_TERM_REQ_LEN {
                     Ok(Header::C2HTermReq(
-                        TryFromBytes::try_ref_from_bytes(self.as_bytes()).map_err(map_pdu_err)?,
+                        TryFromBytes::try_ref_from_prefix(self.as_bytes())
+                            .map_err(map_pdu_err)?
+                            .0,
                     ))
                 } else {
                     Err(BigErrorStatus::InvalidPduHeaderField(
@@ -91,7 +97,9 @@ impl PacketDataUnit {
             PDUType::CapsuleCmd => {
                 if len == CAPSULE_CMD_LEN {
                     Ok(Header::H2cCommand(
-                        TryFromBytes::try_ref_from_bytes(self.as_bytes()).map_err(map_pdu_err)?,
+                        TryFromBytes::try_ref_from_prefix(self.as_bytes())
+                            .map_err(map_pdu_err)?
+                            .0,
                     ))
                 } else {
                     Err(BigErrorStatus::InvalidPduHeaderField(
@@ -102,7 +110,9 @@ impl PacketDataUnit {
             PDUType::CapsuleResp => {
                 if len == CAPSULE_RESP_LEN {
                     Ok(Header::CapsuleResp(
-                        TryFromBytes::try_ref_from_bytes(self.as_bytes()).map_err(map_pdu_err)?,
+                        TryFromBytes::try_ref_from_prefix(self.as_bytes())
+                            .map_err(map_pdu_err)?
+                            .0,
                     ))
                 } else {
                     Err(BigErrorStatus::InvalidPduHeaderField(
@@ -113,7 +123,9 @@ impl PacketDataUnit {
             PDUType::H2CData => {
                 if len == H2C_DATA_LEN {
                     Ok(Header::H2CData(
-                        TryFromBytes::try_ref_from_bytes(self.as_bytes()).map_err(map_pdu_err)?,
+                        TryFromBytes::try_ref_from_prefix(self.as_bytes())
+                            .map_err(map_pdu_err)?
+                            .0,
                     ))
                 } else {
                     Err(BigErrorStatus::InvalidPduHeaderField(
@@ -124,7 +136,9 @@ impl PacketDataUnit {
             PDUType::C2HData => {
                 if len == C2H_DATA_LEN {
                     Ok(Header::C2HData(
-                        TryFromBytes::try_ref_from_bytes(self.as_bytes()).map_err(map_pdu_err)?,
+                        TryFromBytes::try_ref_from_prefix(self.as_bytes())
+                            .map_err(map_pdu_err)?
+                            .0,
                     ))
                 } else {
                     Err(BigErrorStatus::InvalidPduHeaderField(
@@ -135,7 +149,9 @@ impl PacketDataUnit {
             PDUType::R2T => {
                 if len == R2T_LEN {
                     Ok(Header::R2T(
-                        TryFromBytes::try_ref_from_bytes(self.as_bytes()).map_err(map_pdu_err)?,
+                        TryFromBytes::try_ref_from_prefix(self.as_bytes())
+                            .map_err(map_pdu_err)?
+                            .0,
                     ))
                 } else {
                     Err(BigErrorStatus::InvalidPduHeaderField(
@@ -146,7 +162,9 @@ impl PacketDataUnit {
             PDUType::KDReq => {
                 if len == KD_REQ_LEN {
                     Ok(Header::KdReq(
-                        TryFromBytes::try_ref_from_bytes(self.as_bytes()).map_err(map_pdu_err)?,
+                        TryFromBytes::try_ref_from_prefix(self.as_bytes())
+                            .map_err(map_pdu_err)?
+                            .0,
                     ))
                 } else {
                     Err(BigErrorStatus::InvalidPduHeaderField(
@@ -157,7 +175,9 @@ impl PacketDataUnit {
             PDUType::KDResp => {
                 if len == KD_RESP_LEN {
                     Ok(Header::KdResp(
-                        TryFromBytes::try_ref_from_bytes(self.as_bytes()).map_err(map_pdu_err)?,
+                        TryFromBytes::try_ref_from_prefix(self.as_bytes())
+                            .map_err(map_pdu_err)?
+                            .0,
                     ))
                 } else {
                     Err(BigErrorStatus::InvalidPduHeaderField(
@@ -378,7 +398,7 @@ pub(super) struct PduFlags(u8);
 
 impl PDUType {
     pub(super) const fn digest(&self, flags: &PduFlags) -> (bool, bool) {
-        let t = flags.0 | 3;
+        let t = flags.0 & 3;
         match (self, t) {
             (
                 PDUType::IcReq
@@ -501,12 +521,23 @@ impl IcReq {
 }
 
 impl IcResp {
+    /// Constructs a new [IcResp] PDU.
+    ///
+    /// # Panics
+    ///
+    /// `max_data_size` must not be smaller than 4KiB
+    ///
+    /// # Fabric Errors
+    ///
+    /// Digest may only be enabled if supported by the host.
     pub(super) fn new(
         digest: (bool, bool),
         pdu_version: u16,
         data_alignment: NonZero<u8>,
-        max_r2t: NonZero<u32>,
+        max_data_size: u32,
     ) -> Self {
+        debug_assert!(max_data_size >= 4096);
+        debug_assert!(data_alignment.get() <= 8);
         let mut digest_flags = 0;
         digest.0.then(|| digest_flags |= Self::ENABLE_HEADER_DIGEST);
         digest.1.then(|| digest_flags |= Self::ENABLE_DATA_DIGEST);
@@ -522,7 +553,7 @@ impl IcResp {
             pdu_format_version: pdu_version,
             host_pdu_data_alignment: (data_alignment.get() / 4) - 1,
             digest: digest_flags,
-            max_r2t: max_r2t.get(),
+            max_r2t: max_data_size,
             _reserved: [0; _],
         }
     }
