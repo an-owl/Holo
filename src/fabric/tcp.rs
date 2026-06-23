@@ -1,9 +1,13 @@
-use crate::fabric::tcp::pdu::{BigErrorStatus, CommonHeader, Header, PDUType, PduHeader};
+use crate::fabric::tcp::pdu::{
+    BigErrorStatus, CommonHeader, Header, PDUType, PduHeader, ReadyToTransfer,
+};
 use crate::fabric::{FabricError, FabricInit, FabricManagement, Message, Port, PortInformation};
 use anyhow::{anyhow, bail};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::future::Future;
 use std::io::{IoSlice, IoSliceMut};
@@ -578,5 +582,294 @@ impl PduReceiver {
             ));
         };
         raw_pdu.get_header()
+    }
+}
+
+struct DataHopper {
+    arbiter: usize,
+    /// Maps a command ID to an index.
+    map: BTreeMap<u16, usize>,
+    staged: Vec<StagedData>,
+    outstanding_r2t: u32,
+}
+
+#[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq)]
+struct TransferTag(u16);
+
+impl DataHopper {
+    const fn new() -> Self {
+        Self {
+            arbiter: 0,
+            map: BTreeMap::new(),
+            staged: Vec::new(),
+            outstanding_r2t: 0,
+        }
+    }
+
+    /// Fetches a [ReadyToTransfer] PDU for `cid` which should be sent to the host.
+    fn request_command_data(&mut self, cid: u16) -> Option<ReadyToTransfer> {
+        let tag = self.map.get(&cid).cloned()?;
+        let staged = &mut self.staged[tag];
+        staged.new_request()
+    }
+
+    /// Fetches a [ReadyToTransfer] from one of the internal [StagedData]'s chosen using fair arbitration.
+    fn request_data(&mut self) -> Option<ReadyToTransfer> {
+        let end = self.arbiter.checked_sub(1).unwrap_or(0);
+        let mut current = self.arbiter;
+        while end != current {
+            match self.staged.get_mut(current) {
+                Some(staged) if staged.is_unused() => {
+                    let Some(rc) = staged.new_request() else {
+                        continue;
+                    };
+                    self.arbiter = current;
+                    return Some(rc);
+                }
+                Some(staged) if !staged.is_unused() => {} // Do nothing
+                None => {
+                    current = 0;
+                    continue;
+                }
+                _ => unreachable!(),
+            }
+            current += 1;
+        }
+        None
+    }
+
+    /// Cleans *trailing* unused staged entries.
+    fn cleanup(&mut self) {
+        let Some((i, _)) = self
+            .staged
+            .iter()
+            .enumerate()
+            .rfind(|(_, staged)| staged.is_unused())
+        else {
+            return;
+        };
+
+        self.staged.truncate(i)
+    }
+
+    /// Allocates an entry for staging data.
+    fn allocate(&mut self, cid: u16, data_len: u32) -> TransferTag {
+        match self
+            .staged
+            .iter_mut()
+            .enumerate()
+            .find(|(_, s)| !s.is_unused())
+        {
+            Some((i, _)) => {
+                self.staged[i].reset(cid, data_len);
+                TransferTag(i as u16)
+            }
+            None => {
+                if self.staged.len() < u16::MAX as usize {
+                    self.staged.push(StagedData::new(
+                        TransferTag(self.staged.len() as u16),
+                        cid,
+                        data_len,
+                    ));
+                    TransferTag((self.staged.len() - 1) as u16) // -1 gives us the index
+                } else {
+                    // This should not be possible. We are only allowed 0xfffe outstanding commands.
+                    panic!("Ran out of data staging tags");
+                }
+            }
+        }
+    }
+
+    /// Handles receiving a [pdu::H2CData] PDU.
+    /// This will determine which command the data belongs to, checks and performs sanity checks.
+    /// On success this *may* return a message indicating, that data has been fully received.
+    ///
+    /// This **will** task the PDU data.
+    fn receive(&mut self, pdu: &mut PduReceiver) -> Result<Option<Message>, BigErrorStatus> {
+        let Ok((header, _)): Result<(pdu::H2CData, _), _> =
+            zerocopy::TryFromBytes::try_read_from_prefix(&pdu.header)
+        else {
+            panic!(
+                "Unsanitized PDU given to {}::receive()",
+                core::any::type_name::<Self>()
+            );
+        };
+
+        if header.is_last() {
+            self.outstanding_r2t -= 1;
+        }
+
+        let staged = &mut self.staged[header.transfer_tag as usize];
+        let rc = staged.recv(pdu, &header);
+        if rc.is_ok() {
+            // This cant fail, we also don't care about the result.
+            let _ = self.map.remove(&staged.command);
+        };
+        rc
+    }
+
+    fn poison(&mut self, message: Message, cid: u16) {
+        let ttag = self.map.get(&cid).copied().unwrap();
+        self.staged[ttag].poison(message);
+    }
+}
+
+struct StagedData {
+    command: u16,
+    tag: TransferTag,
+    total_len: u32,
+
+    poisoned: Option<Message>,
+    outstanding: u32,
+    requested: u32,
+    received_len: u32,
+    data: Vec<Box<[u8]>>,
+}
+
+impl StagedData {
+    // 32K, this would be set to 64K but the max size is 64K-1 which causes
+    // annoying alignment issues, so halve it to 32K.
+    // This must be aligned to 4 as per NVMe/TCP spec, there should never be any internal requirements.
+    const DATA_REQUEST_LEN: u32 = 0x8000;
+
+    /// When `StagedData::command` is set to this value then the `StagedData` object is unused.
+    const UNUSED_COMMAND: u16 = 0xffff;
+
+    const fn new(tag: TransferTag, cid: u16, data_len: u32) -> Self {
+        Self {
+            command: cid,
+            tag,
+            total_len: data_len,
+            poisoned: None,
+            outstanding: 0,
+            requested: 0,
+            received_len: 0,
+            data: vec![],
+        }
+    }
+
+    const fn is_unused(&self) -> bool {
+        self.command == Self::UNUSED_COMMAND
+    }
+
+    fn reset(&mut self, cid: u16, data_len: u32) {
+        debug_assert!(self.is_unused());
+        self.received_len = 0;
+        self.total_len = 0;
+        self.data.clear();
+
+        self.command = cid;
+        self.total_len = data_len;
+    }
+
+    /// Create a [ReadyToTransfer] PDU to be submitted to the controller and readies `self` to receive data.
+    ///
+    /// All Requests are [Self::DATA_REQUEST_LEN] unless truncated to the actual data length.
+    #[must_use]
+    #[instrument(skip(self))]
+    fn new_request(&mut self) -> Option<ReadyToTransfer> {
+        if self.requested == self.total_len {
+            return None;
+        }
+
+        let new_rq_len = (self.requested + Self::DATA_REQUEST_LEN).min(self.total_len);
+        let request_size = new_rq_len - self.requested;
+        trace!(
+            "Command {:#x}: requesting {request_size:#x} bytes at {:#x}",
+            self.command, self.requested
+        );
+
+        let rc = ReadyToTransfer::new(self.tag, self.command, self.requested, request_size);
+        self.outstanding += 1;
+        self.requested = new_rq_len;
+        Some(rc)
+    }
+
+    #[instrument(skip_all, fields(self.command = %self.command))]
+    fn recv(
+        &mut self,
+        pdu: &mut PduReceiver,
+        header: &pdu::H2CData,
+    ) -> Result<Option<Message>, BigErrorStatus> {
+        {
+            let d_o = header.data_offset;
+            let d_l = header.data_length;
+            trace!("Received data: offset {d_o:#x}, len {d_l:#x}");
+        }
+
+        // Ensure command/ttag fields are correct
+        if self.command != header.command_capsule_id {
+            let cmd = header.command_capsule_id;
+            error!(
+                "Received data with invalid header data: requested command {cmd:#x} with tag {:#x}",
+                self.tag.0
+            );
+
+            return Err(BigErrorStatus::InvalidPduHeaderField(
+                offset_of!(pdu::H2CData, transfer_tag) as u32,
+            ));
+        }
+
+        // Ensure that IS_LAST is correct
+        let should_be_last = {
+            let is_full_request = (self.received_len as usize + pdu.data.len())
+                % Self::DATA_REQUEST_LEN as usize
+                != 0;
+            let is_truncated_request =
+                (self.received_len as usize + pdu.data.len()) == self.total_len as usize;
+            is_truncated_request | is_full_request
+        };
+        trace!(
+            "should_be_last: {} LAST_PDU: {}",
+            should_be_last, should_be_last
+        );
+        if header.is_last() != should_be_last {
+            error!("Incorrect LAST_PDU state. Was set to {}", header.is_last());
+            return Err(BigErrorStatus::InvalidPduHeaderField(
+                offset_of!(CommonHeader, flags) as u32,
+            ));
+        };
+        if header.is_last() {
+            self.outstanding -= 1;
+        }
+
+        let data_len = pdu.data.len();
+        // Only push if not poisoned.
+        if self.poisoned.is_some() {
+            self.data.push(std::mem::take(&mut pdu.data));
+        }
+        self.received_len += data_len as u32;
+
+        match self.received_len.cmp(&self.total_len) {
+            Ordering::Less => Ok(None),
+            Ordering::Equal => {
+                let command = std::mem::replace(&mut self.command, Self::UNUSED_COMMAND);
+                Ok(Some(self.poisoned.take().unwrap_or(Message::CommandData {
+                    command_id: command,
+                    data: std::mem::take(&mut self.data),
+                })))
+            }
+            Ordering::Greater => {
+                self.command = Self::UNUSED_COMMAND;
+                // This is a fatal transport error so we never return this.
+                self.data.clear();
+                Err(BigErrorStatus::DataTransferOutOfRange)
+            }
+        }
+    }
+
+    /// This fn is used to indicate that a fabric level error has occurred,
+    /// but still requires the data transfer to be completed.
+    ///
+    /// This fn will cause the received data and any future data to be dropped immediately.
+    /// This will also cause this to return `message` when all data has been
+    /// received instead of the "normal" message.
+    ///
+    /// If this has already been poisoned then `message` will be silently dropped.
+    fn poison(&mut self, message: Message) {
+        if self.poisoned.is_none() {
+            self.poisoned = Some(message);
+        };
+        self.data.clear();
     }
 }
