@@ -743,6 +743,30 @@ pub(crate) struct ReadyToTransfer {
     _reserved: u32,
 }
 
+impl ReadyToTransfer {
+    pub(super) const fn new(
+        transfer_tag: super::TransferTag,
+        cid: u16,
+        data_offset: u32,
+        len: u32,
+    ) -> Self {
+        Self {
+            common_header: CommonHeader {
+                pdu_type: PDUType::R2T,
+                flags: PduFlags(0),
+                header_len: R2T_LEN as u8,
+                data_offset: 0,
+                pdu_length: R2T_LEN as u32,
+            },
+            capsule_id: cid,
+            transfer_tag: transfer_tag.0,
+            data_offset,
+            requested_data_len: len,
+            _reserved: 0,
+        }
+    }
+}
+
 impl PduHeader for ReadyToTransfer {
     fn header(&self) -> &CommonHeader {
         &self.common_header
