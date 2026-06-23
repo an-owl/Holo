@@ -265,7 +265,7 @@ impl TcpPort {
                             digest,
                             req.pdu_format_version.min(pdu::PDU_FORMAT_VERSION),
                             self.get_alignment(),
-                            self.get_r2t(),
+                            StagedData::DATA_REQUEST_LEN,
                         );
 
                         self.send_pdu(&mut response, &[]).await?;
