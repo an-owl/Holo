@@ -9,17 +9,6 @@ pub mod tcp;
 pub trait FabricManagement: Send + Sync {
     /// Waits until a connection is open, returns immediately if it already is.
     fn connect(&self) -> BoxFuture<'_, anyhow::Result<Box<dyn Port>>>;
-
-    /*
-    /// Allocates a new port with `tsvcid`. Returns
-    fn allocate_port(&self, tsvcid: &str) -> Result<(), PortManagementError>;
-
-    /// Disables an unbound port.
-    ///
-    /// Bound ports should be disabled by dropping them.
-    fn disable_port(&self, tsvcid: &str) -> Result<(), PortManagementError>;
-
-     */
 }
 
 // todo: Document a "transport service ID"
@@ -67,6 +56,12 @@ pub enum Message {
         /// Contains the associated command data.
         command_data: Box<[u8]>,
     },
+
+    CommandData {
+        command_id: u16,
+        data: Vec<Box<[u8]>>,
+    },
+
     FabricError(FabricError),
 }
 
