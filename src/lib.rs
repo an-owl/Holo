@@ -1,1 +1,2 @@
-mod fabric;
+pub mod fabric;
+pub mod nvm;
