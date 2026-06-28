@@ -3,6 +3,8 @@ use std::fmt::{Debug, Formatter};
 use std::marker::PhantomData;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes, Unaligned};
 
+pub(super) mod queue;
+
 #[repr(C)]
 #[derive(Debug, FromBytes, KnownLayout, Immutable)]
 pub struct SubmissionQueueEntry {
