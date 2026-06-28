@@ -2,6 +2,8 @@ use crate::fabric::{FabricManagement, Message, Port, locate_fabrics_config};
 use std::sync::Arc;
 use tracing::{Level, error, instrument, span};
 
+mod command;
+
 pub type MessageSubsystem<Fab> = Subsystem<ControllerDynamic, Fab>;
 
 pub struct Subsystem<Ctl, Fab: FabricManagement> {

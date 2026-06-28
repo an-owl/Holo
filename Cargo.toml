@@ -5,7 +5,8 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.102"
-bitflags = "2.13"
+bitflags = "2.13.0"
+bitfield = "0.19.4"
 crc-fast = "1.10"
 tokio = { version = "1.52.3", features = ["net", "fs", "tracing", "io-util", "sync", "rt-multi-thread", "macros", "rt"] }
 futures-util = "0.3.32"
