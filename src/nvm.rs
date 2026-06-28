@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tracing::{Level, error, instrument, span};
 
 mod command;
+mod controller;
 
 pub type MessageSubsystem<Fab> = Subsystem<ControllerDynamic, Fab>;
 
