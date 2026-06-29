@@ -1,0 +1,326 @@
+use crate::fabric::Port;
+use crate::nvm::command::{
+    CommandId, CompletionQueueEntry, CompletionStatus, NoHeadPtr, TransferType,
+};
+use crate::nvm::controller::ControllerId;
+use bitflags::bitflags;
+use tracing::{error, instrument};
+use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
+
+struct FabricsCommand {
+    opcode: FabricOpcode,
+    cid: super::CommandId,
+    data_transfer: TransferType,
+    sgl: super::DataPointer,
+    command_specific: [u8; 24],
+}
+
+impl FabricsCommand {
+    #[instrument(level = "trace")]
+    fn from_command(cmd: super::SubmissionQueueEntry) -> Option<Self> {
+        if cmd.header.command_opcode == FabricHeaderOpcode::Fabrics as u8 {
+            return None;
+        }
+        let Ok((opcode, _)): Result<(FabricOpcode, _), _> =
+            TryFromBytes::try_read_from_prefix(&cmd.nsid.as_bytes())
+        else {
+            return None;
+        };
+
+        let xfer_ty = match cmd.header.command_options.transfer_type() {
+            Ok(r @ TransferType::FabricsNoData | r @ TransferType::FabricsYesData) => r,
+            _ => {
+                error!("Reserved transfer type for fabrics command");
+                return None;
+            }
+        };
+
+        let Ok(bytes) = cmd.dword_10.as_bytes().try_into() else {
+            unreachable!()
+        };
+
+        Some(Self {
+            opcode,
+            cid: cmd.header.command_id,
+            data_transfer: xfer_ty,
+            sgl: cmd.data_ptr,
+            command_specific: bytes,
+        })
+    }
+}
+
+#[repr(u8)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, TryFromBytes, KnownLayout, Immutable)]
+enum FabricHeaderOpcode {
+    Fabrics = 0x7f,
+}
+
+#[repr(u8)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, TryFromBytes, KnownLayout, Immutable)]
+enum FabricOpcode {
+    PropertySet = 0x00,
+
+    /// Attempts to connect to the controller.
+    ///
+    /// The host must pass [ConnectCommandArgs] and [ConnectData].
+    ///
+    /// If the requested controller is currently processing a reset command then
+    /// this command shall.
+    ///
+    /// The subsystem shall not reallocate a new controller within 2 minutes of it being disconnected.
+    /// This is to allow a host to reconnect to a controller.
+    ///
+    ///
+    ///
+    /// ## Errors
+    ///
+    /// - If this command is sent to a submission queue that is already connected then this command
+    /// shall return [super::FabricsStatus::ControllerBusy]
+    ///
+    /// The controller shall return [super::FabricsStatus::ConnectInvalidParameters] if
+    ///
+    /// - Any of the identifiers passed to the controller don't match the existing ID's
+    /// - The requested controller is within the range `0xfff0..0xfffe`
+    /// - The host attempts to create an IO queue while the controller disabled.
+    /// - There is a syntax error in the host or subsystem NQN.
+    Connect = 0x01,
+    PropertyGet = 0x04,
+    AuthenticationSend = 0x5,
+    AuthenticationReceive = 0x6,
+    Disconnect = 0x8,
+}
+
+#[derive(Debug, Default)]
+struct FabricsCommandEngine {
+    state: FabricsCommandEngineState,
+}
+
+#[derive(Debug, Default)]
+enum FabricsCommandEngineState {
+    #[default]
+    NotConnected,
+    Connected,
+}
+
+impl FabricsCommandEngine {
+    async fn process_command(
+        &mut self,
+        cmd: FabricsCommand,
+        cmd_data: Box<[u8]>,
+        port: &mut dyn Port,
+    ) -> FabricsCommandResult {
+        match cmd.opcode {
+            FabricOpcode::Connect => self.connect(cmd, cmd_data, port).await,
+            FabricOpcode::PropertySet => todo!(),
+            FabricOpcode::PropertyGet => todo!(),
+            FabricOpcode::AuthenticationSend => todo!(),
+            FabricOpcode::AuthenticationReceive => todo!(),
+            FabricOpcode::Disconnect => todo!(),
+        }
+    }
+
+    async fn connect(
+        &mut self,
+        cmd: FabricsCommand,
+        mut cmd_data: Box<[u8]>,
+        _port: &mut dyn Port,
+    ) -> FabricsCommandResult {
+        match self.state {
+            FabricsCommandEngineState::NotConnected => {
+                self.state = FabricsCommandEngineState::Connected;
+                let Ok(args): Result<ConnectCommandArgs, _> =
+                    TryFromBytes::try_read_from_bytes(&cmd.command_specific)
+                else {
+                    return FabricsCommandResult::Complete(CompletionQueueEntry::new_no_head(
+                        cmd.cid,
+                        CompletionStatus::new_simple(
+                            super::FabricsStatus::ConnectInvalidParameters,
+                        ),
+                        0,
+                    ));
+                };
+
+                let Ok(data): Result<&mut ConnectData, _> =
+                    TryFromBytes::try_mut_from_bytes(&mut *cmd_data)
+                else {
+                    return FabricsCommandResult::Complete(CompletionQueueEntry::new_no_head(
+                        cmd.cid,
+                        CompletionStatus::new_simple(
+                            super::FabricsStatus::ConnectInvalidParameters,
+                        ),
+                        0,
+                    ));
+                };
+
+                let data_ptr = &raw mut *data;
+                std::mem::forget(cmd_data);
+                // SAFETY: This is effectively casting a Box<[u8]> to Box<ConnectData>.
+                // `data` is cast from a reference, so pointer safety need not apply.
+                // The original box is forgotten after preventing a double free.
+                // However, this causes a mutable alias.
+                let data = unsafe { Box::from_raw(data_ptr) };
+
+                FabricsCommandResult::Connect(args, data, 1)
+            }
+            _ => FabricsCommandResult::Complete(CompletionQueueEntry::<NoHeadPtr>::new_no_head(
+                cmd.cid,
+                CompletionStatus::new_simple(super::FabricsStatus::ControllerBusy),
+                0,
+            )),
+        }
+    }
+}
+
+enum FabricsCommandResult {
+    /// Indicates the engine received a connect command, and passed the parameters to the subsystem.
+    /// * If the `1.cid` field is [ControllerId::DYN_ALLOC_CTL] or [ControllerId::STATIC_AUTO_CTL]
+    /// then the subsystem must allocate a controller to the port.
+    /// * Otherwise the subsystem must pass this enum to the controller indicated in `1.cid`.
+    ///
+    /// If the `0.qid` is `0` then the controller must store both host and subsys NQNs, HostID.
+    /// When `0.qid` is non-zero then the controller must guarantee that the host & subsys NQNs and,
+    /// HostID are identical to the ones used to create the admin queue.
+    ///
+    /// If authentication was enabled then the engine authenticated the host.
+    ///
+    /// This will also return a `usize` indicating the value the submission queue head pointer
+    /// should be set to.
+    Connect(ConnectCommandArgs, Box<ConnectData>, usize),
+
+    /// Indicates to the controller that it should
+    GetProperty(u32),
+    SetProperty(u32, u64),
+
+    Complete(CompletionQueueEntry<NoHeadPtr>),
+}
+
+impl FabricsCommandResult {
+    fn err_not_supported(cid: CommandId) -> Self {
+        FabricsCommandResult::Complete(CompletionQueueEntry::<NoHeadPtr>::new_no_head(
+            cid,
+            CompletionStatus::new(super::NvmeGenericStatus::InvalidCommandOpcode, false, None),
+            0,
+        ))
+    }
+}
+
+#[derive(Debug, TryFromBytes, KnownLayout, Immutable)]
+struct ConnectCommandArgs {
+    pub record_format: u16,
+    pub queue_id: u16,
+    pub sq_size: u16,
+    _reserved: u8,
+    pub timeout: u32,
+    pub nvm_set_id: u16,
+}
+
+bitflags! {
+    struct ConnectAttr: u8 {
+        const DISABLE_SQ_FLOW_CONTROL = 1 << 2;
+        const INDIVIDUAL_IO_QUEUE_DELETION = 1 << 3;
+        const CONNECTING_ENTITY = 1 << 4;
+    }
+}
+
+/// Weighted round-robin priority classes.
+// todo: This should be moved.
+enum PriorityClass {
+    Urgent = 0,
+    High = 1,
+    Medium = 2,
+    Low = 3,
+}
+
+impl ConnectAttr {
+    fn get_priority_class(&self) -> PriorityClass {
+        match self.bits() & 3 {
+            0 => PriorityClass::Urgent,
+            1 => PriorityClass::High,
+            2 => PriorityClass::Medium,
+            3 => PriorityClass::Low,
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, KnownLayout, Immutable, TryFromBytes, IntoBytes)]
+struct ConnectData {
+    host_id: [u8; 16],
+    controller_id: ControllerId,
+    _reserved: [u8; 238],
+    subsys_nqn: [u8; 256],
+    host_nqn: [u8; 256],
+    _reserved2: [u8; 256],
+}
+
+#[repr(C)]
+#[derive(Debug, KnownLayout, Immutable, IntoBytes)]
+pub struct ConnectionCompletion {
+    pub(crate) cid: ControllerId,
+    pub(crate) authreq: [u8; 2],
+    _reserved: u32,
+}
+
+#[repr(transparent)]
+#[derive(Debug, KnownLayout, Immutable, IntoBytes)]
+pub(crate) struct AuthRequired(u16);
+
+bitflags! {
+    impl AuthRequired: u16 {
+        /// This is obsolete, don't use it.
+        /// It's here for the purpose of completion.
+        ///
+        /// IDK what this does.
+        ///
+        /// (read this I guess)[https://trustedcomputinggroup.org/wp-content/uploads/TCG_Storage_SIIS_v1p09_r1p19_pub.pdf]
+        const USE_TCG = 1 << 0;
+
+        /// Indicates that authentication is required.
+        ///
+        /// All commands that are not [FabricOpcode::AuthenticationSend] | [FabricOpcode::AuthenticationReceive]
+        /// must return [super::FabricsStatus::AuthenticationRequired]
+        const AUTH_REQUIRED = 1 << 1;
+
+        /// Indicates that both authentication and secure channel is required.
+        /// The host must first authenticate, then establish a secure channel.
+        ///
+        /// [Self::AUTH_REQUIRED] is both implied and for some reason mutually exclusive.
+        // god knows why
+        const AUT_SECURE_CHANNEL_REQUIRED = 1 << 2;
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, KnownLayout, Immutable, IntoBytes)]
+pub struct ConnectFail {
+    field_offset: u16,
+    attr: ConnectErrorLocation,
+    _reserved: u8,
+}
+
+impl ConnectFail {
+    pub(crate) const fn new(field_offset: u16, location: ConnectErrorLocation) -> Self {
+        ConnectFail {
+            field_offset,
+            attr: location,
+            _reserved: 0,
+        }
+    }
+}
+
+impl super::CompletionData for ConnectFail {
+    fn raw(&self) -> u64 {
+        let Ok(raw) = self.as_bytes().try_into() else {
+            unreachable!()
+        };
+        u64::from_le_bytes(raw)
+    }
+}
+
+#[repr(u8)]
+#[derive(Debug, KnownLayout, Immutable, IntoBytes)]
+enum ConnectErrorLocation {
+    Args = 0,
+    Data = 1,
+}
