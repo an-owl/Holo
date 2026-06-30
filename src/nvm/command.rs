@@ -3,6 +3,7 @@ use std::fmt::{Debug, Formatter};
 use std::marker::PhantomData;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes, Unaligned};
 
+pub(super) mod admin;
 pub(super) mod fabrics;
 pub(super) mod queue;
 
@@ -223,6 +224,7 @@ trait StatusCodeSet: zerocopy::IntoBytes + zerocopy::Immutable + Copy + Clone {
     fn into_raw(self) -> u8 {
         self.as_bytes()[0] << 1
     }
+    fn into_generic(self) -> GeneralStatus;
 }
 
 #[repr(u8)]
@@ -287,6 +289,10 @@ pub enum NvmeGenericStatus {
 
 impl StatusCodeSet for NvmeGenericStatus {
     const STATUS_SET: u8 = 0;
+
+    fn into_generic(self) -> GeneralStatus {
+        GeneralStatus::General(self)
+    }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, IntoBytes, Immutable)]
@@ -400,6 +406,10 @@ pub enum NvmeCommandStatus {
 
 impl StatusCodeSet for NvmeCommandStatus {
     const STATUS_SET: u8 = 1;
+
+    fn into_generic(self) -> GeneralStatus {
+        GeneralStatus::Command(self)
+    }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, IntoBytes, Immutable)]
@@ -418,6 +428,10 @@ pub enum MediaIntegrityError {
 
 impl StatusCodeSet for MediaIntegrityError {
     const STATUS_SET: u8 = 2;
+
+    fn into_generic(self) -> GeneralStatus {
+        GeneralStatus::Media(self)
+    }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, IntoBytes, Immutable)]
@@ -435,6 +449,10 @@ pub enum RelatedPathStatusCodes {
 
 impl StatusCodeSet for RelatedPathStatusCodes {
     const STATUS_SET: u8 = 3;
+
+    fn into_generic(self) -> GeneralStatus {
+        GeneralStatus::Path(self)
+    }
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, IntoBytes, Immutable)]
@@ -452,4 +470,23 @@ pub enum FabricsStatus {
 
 impl StatusCodeSet for FabricsStatus {
     const STATUS_SET: u8 = 1;
+
+    fn into_generic(self) -> GeneralStatus {
+        GeneralStatus::Fabrics(self)
+    }
+}
+
+/// A struct that may contain any completion status.
+pub(crate) enum GeneralStatus {
+    General(NvmeGenericStatus),
+    Command(NvmeCommandStatus),
+    Media(MediaIntegrityError),
+    Path(RelatedPathStatusCodes),
+    Fabrics(FabricsStatus),
+}
+
+impl<S: StatusCodeSet> From<S> for GeneralStatus {
+    fn from(s: S) -> Self {
+        StatusCodeSet::into_generic(s)
+    }
 }
