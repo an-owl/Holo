@@ -7,18 +7,18 @@ use bitflags::bitflags;
 use tracing::{error, instrument};
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
-struct FabricsCommand {
-    opcode: FabricOpcode,
-    cid: super::CommandId,
-    data_transfer: TransferType,
-    sgl: super::DataPointer,
+pub(crate) struct FabricsCommand {
+    pub(crate) opcode: FabricOpcode,
+    pub(crate) cid: CommandId,
+    pub(crate) data_transfer: TransferType,
+    pub(crate) sgl: super::DataPointer,
     command_specific: [u8; 24],
 }
 
 impl FabricsCommand {
     #[instrument(level = "trace")]
-    fn from_command(cmd: super::SubmissionQueueEntry) -> Option<Self> {
-        if cmd.header.command_opcode == FabricHeaderOpcode::Fabrics as u8 {
+    pub(crate) fn from_command(cmd: super::SubmissionQueueEntry) -> Option<Self> {
+        if cmd.header.command_opcode != FabricHeaderOpcode::Fabrics as u8 {
             return None;
         }
         let Ok((opcode, _)): Result<(FabricOpcode, _), _> =
@@ -51,7 +51,7 @@ impl FabricsCommand {
 
 #[repr(u8)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq, TryFromBytes, KnownLayout, Immutable)]
-enum FabricHeaderOpcode {
+pub(crate) enum FabricHeaderOpcode {
     Fabrics = 0x7f,
 }
 
@@ -91,7 +91,7 @@ enum FabricOpcode {
 }
 
 #[derive(Debug, Default)]
-struct FabricsCommandEngine {
+pub(crate) struct FabricsCommandEngine {
     state: FabricsCommandEngineState,
 }
 
@@ -103,7 +103,7 @@ enum FabricsCommandEngineState {
 }
 
 impl FabricsCommandEngine {
-    async fn process_command(
+    pub(crate) async fn process_command(
         &mut self,
         cmd: FabricsCommand,
         cmd_data: Box<[u8]>,
@@ -171,7 +171,7 @@ impl FabricsCommandEngine {
     }
 }
 
-enum FabricsCommandResult {
+pub(crate) enum FabricsCommandResult {
     /// Indicates the engine received a connect command, and passed the parameters to the subsystem.
     /// * If the `1.cid` field is [ControllerId::DYN_ALLOC_CTL] or [ControllerId::STATIC_AUTO_CTL]
     /// then the subsystem must allocate a controller to the port.
@@ -205,7 +205,7 @@ impl FabricsCommandResult {
 }
 
 #[derive(Debug, TryFromBytes, KnownLayout, Immutable)]
-struct ConnectCommandArgs {
+pub(crate) struct ConnectCommandArgs {
     pub record_format: u16,
     pub queue_id: u16,
     pub sq_size: u16,
@@ -224,7 +224,7 @@ bitflags! {
 
 /// Weighted round-robin priority classes.
 // todo: This should be moved.
-enum PriorityClass {
+pub enum PriorityClass {
     Urgent = 0,
     High = 1,
     Medium = 2,
@@ -232,7 +232,7 @@ enum PriorityClass {
 }
 
 impl ConnectAttr {
-    fn get_priority_class(&self) -> PriorityClass {
+    pub(crate) fn get_priority_class(&self) -> PriorityClass {
         match self.bits() & 3 {
             0 => PriorityClass::Urgent,
             1 => PriorityClass::High,
@@ -245,12 +245,12 @@ impl ConnectAttr {
 
 #[repr(C)]
 #[derive(Debug, KnownLayout, Immutable, TryFromBytes, IntoBytes)]
-struct ConnectData {
-    host_id: [u8; 16],
-    controller_id: ControllerId,
+pub struct ConnectData {
+    pub(crate) host_id: [u8; 16],
+    pub(crate) controller_id: ControllerId,
     _reserved: [u8; 238],
-    subsys_nqn: [u8; 256],
-    host_nqn: [u8; 256],
+    pub(crate) subsys_nqn: [u8; 256],
+    pub(crate) host_nqn: [u8; 256],
     _reserved2: [u8; 256],
 }
 
@@ -320,7 +320,7 @@ impl super::CompletionData for ConnectFail {
 
 #[repr(u8)]
 #[derive(Debug, KnownLayout, Immutable, IntoBytes)]
-enum ConnectErrorLocation {
+pub(crate) enum ConnectErrorLocation {
     Args = 0,
     Data = 1,
 }
