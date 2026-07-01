@@ -4,8 +4,8 @@ use crate::nvm::command::{
 };
 use crate::nvm::controller::ControllerId;
 use bitflags::bitflags;
-use tracing::{error, instrument};
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
+use tracing::{error, instrument, trace};
 
 pub(crate) struct FabricsCommand {
     pub(crate) opcode: FabricOpcode,
@@ -24,11 +24,19 @@ impl FabricsCommand {
         let Ok((opcode, _)): Result<(FabricOpcode, _), _> =
             TryFromBytes::try_read_from_prefix(&cmd.nsid.as_bytes())
         else {
+            trace!("Not a fabrics command");
             return None;
         };
 
         let xfer_ty = match cmd.header.command_options.transfer_type() {
             Ok(r @ TransferType::FabricsNoData | r @ TransferType::FabricsYesData) => r,
+            Ok(TransferType::Sgl) => {
+                error!(
+                    "Reserved transfer type for fabrics command: {:?} - Suppressing",
+                    TransferType::Sgl
+                );
+                TransferType::FabricsNoData
+            }
             _ => {
                 error!("Reserved transfer type for fabrics command");
                 return None;
