@@ -4,8 +4,8 @@ use crate::nvm::command::{
 };
 use crate::nvm::controller::ControllerId;
 use bitflags::bitflags;
-use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 use tracing::{error, instrument, trace};
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
 pub(crate) struct FabricsCommand {
     pub(crate) opcode: FabricOpcode,
@@ -212,18 +212,24 @@ impl FabricsCommandResult {
     }
 }
 
+#[repr(C)]
 #[derive(Debug, TryFromBytes, KnownLayout, Immutable)]
 pub(crate) struct ConnectCommandArgs {
     pub record_format: u16,
     pub queue_id: u16,
     pub sq_size: u16,
+    pub connect_attr: ConnectAttr,
     _reserved: u8,
     pub timeout: u32,
     pub nvm_set_id: u16,
+    _reserved2: [u8; 10],
 }
 
+#[derive(Debug, FromBytes, Immutable, KnownLayout)]
+pub struct ConnectAttr(u8);
+
 bitflags! {
-    struct ConnectAttr: u8 {
+     impl ConnectAttr: u8{
         const DISABLE_SQ_FLOW_CONTROL = 1 << 2;
         const INDIVIDUAL_IO_QUEUE_DELETION = 1 << 3;
         const CONNECTING_ENTITY = 1 << 4;
