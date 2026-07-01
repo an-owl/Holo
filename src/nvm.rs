@@ -21,7 +21,7 @@ impl<Fab: FabricManagement + crate::fabric::FabricInit> Subsystem<ControllerDyna
     pub fn new(config: &str) -> anyhow::Result<Arc<Self>> {
         let fabrics = locate_fabrics_config(config)?;
         Ok(Arc::new(Self {
-            controllers: ControllerDynamic,
+            controllers: ControllerDynamic::new(),
             fabric: Vec::from([Fab::init(&fabrics)?]),
         }))
     }
@@ -65,13 +65,72 @@ impl<Fab: FabricManagement + crate::fabric::FabricInit> Subsystem<ControllerDyna
     }
 }
 
-pub struct ControllerDynamic;
+trait ControllerAlloc {
+    async fn get_controller_id(
+        &self,
+        cid: ControllerId,
+    ) -> Result<Arc<Controller>, command::GeneralStatus>;
 
-trait Controllers {
-    // todo: Change to controller widgets
-    fn get_controller(&self, id: u16) -> Option<u16>;
+    async fn allocate_controller(&self) -> Result<Arc<Controller>, command::GeneralStatus>;
+}
 
-    fn free_controller(&self, id: u16);
+pub struct ControllerDynamic {
+    allocated: tokio::sync::RwLock<BTreeMap<ControllerId, Arc<Controller>>>,
+}
+
+impl ControllerDynamic {
+    pub fn new() -> Self {
+        ControllerDynamic {
+            allocated: tokio::sync::RwLock::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl ControllerAlloc for ControllerDynamic {
+    #[instrument(skip(self))]
+    async fn get_controller_id(
+        &self,
+        cid: ControllerId,
+    ) -> Result<Arc<Controller>, command::GeneralStatus> {
+        match cid {
+            ControllerId::STATIC_AUTO_CTL | ControllerId(0xfff0..=0xffff) => {
+                error!("Invalid controller ID");
+                Err(command::NvmeGenericStatus::InvalidFieldInCommand.into())
+            }
+
+            id => {
+                trace!("Requested existing controller");
+                let l = self.allocated.read().await;
+                l.get(&id)
+                    .cloned()
+                    .ok_or(command::NvmeGenericStatus::InvalidFieldInCommand.into())
+            }
+        }
+    }
+
+    #[instrument(skip_all)]
+    async fn allocate_controller(&self) -> Result<Arc<Controller>, command::GeneralStatus> {
+        let l = self.allocated.read().await;
+
+        let mut tgt_id = None;
+        for (i, cid) in l.keys().enumerate() {
+            if i > ControllerId::INVALID_ID_RANGE.start as usize {
+                break;
+            }
+
+            if cid.0 as usize != i {
+                tgt_id = Some(ControllerId(i as u16));
+            }
+        }
+
+        let tgt_id = tgt_id
+            .ok_or(command::GeneralStatus::Fabrics(
+                command::FabricsStatus::ControllerBusy,
+            ))
+            .inspect_err(|_| trace!("Failed to allocate controller"))?;
+        debug!("Allocating controller {:?}", tgt_id);
+        Ok(Arc::new(Controller::new(tgt_id)))
+    }
 }
 
 trait ControllerQueue {
