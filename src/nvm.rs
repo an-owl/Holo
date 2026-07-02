@@ -136,3 +136,53 @@ impl ControllerAlloc for ControllerDynamic {
 trait ControllerQueue {
     fn connect(&mut self, controller_id: Box<dyn FabricManagement>);
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::fabric::{Message, PortInformation};
+    use crate::nvm::{ControllerDynamic, Subsystem};
+    use futures_util::FutureExt;
+    use futures_util::future::BoxFuture;
+    use std::sync::Arc;
+
+    struct TestPort;
+
+    impl crate::fabric::Port for TestPort {
+        fn receive(&mut self) -> BoxFuture<'_, anyhow::Result<Message>> {
+            async {
+                // note: Captured from Wireshark
+                Ok(Message::Capsule {
+                    command: *include_bytes!("../tests/packets/connect-args"),
+                    command_data: Box::from(*include_bytes!("../tests/packets/connect-data")),
+                })
+            }
+            .boxed()
+        }
+
+        fn send(&mut self, _message: &[u8]) -> BoxFuture<'_, anyhow::Result<()>> {
+            todo!()
+        }
+
+        fn receive_data(&mut self, _command: u16, _count: u64) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn disconnect(self) -> BoxFuture<'static, anyhow::Result<()>> {
+            unimplemented!()
+        }
+
+        fn port_info(&self) -> PortInformation {
+            unimplemented!()
+        }
+    }
+
+    #[tokio::test]
+    async fn connect() {
+        let sys: Subsystem<_, crate::fabric::tcp::TcpManager> = Subsystem {
+            controllers: ControllerDynamic::new(),
+            fabric: vec![],
+        };
+        let sys = Arc::new(sys);
+        sys.wait_for_connect_command(Box::new(TestPort)).await;
+    }
+}
