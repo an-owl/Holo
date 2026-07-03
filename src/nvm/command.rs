@@ -1,7 +1,7 @@
 use bitfield::bitfield;
 use std::fmt::{Debug, Formatter};
 use std::marker::PhantomData;
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes, Unaligned};
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 pub(super) mod admin;
 pub(super) mod fabrics;
@@ -132,40 +132,40 @@ pub(crate) enum NoHeadPtr {}
 pub(crate) enum Complete {}
 
 impl CompletionQueueEntry<Complete> {
-    pub(crate) const fn new(
+    pub(crate) fn new<P: CompletionData>(
         cid: CommandId,
         status: CompletionStatus,
         head_ptr: u16,
-        payload: u64,
+        payload: P,
     ) -> Self {
         Self {
             cid,
             status,
             sq_head_pointer: head_ptr,
             _sq_id: 0,
-            payload: payload.to_le_bytes(),
+            payload: payload.raw().to_le_bytes(),
             _pd: PhantomData,
         }
     }
 
-    pub(crate) fn embed(mut self, data: &[u8; 8]) -> Self {
-        self.payload = *data;
+    pub(crate) fn embed<P: CompletionData>(mut self, data: P) -> Self {
+        self.payload = data.raw().to_le_bytes();
         self
     }
 }
 
 impl CompletionQueueEntry<NoHeadPtr> {
-    pub(crate) const fn new_no_head(
+    pub(crate) fn new_no_head<P: CompletionData>(
         cid: CommandId,
         status: CompletionStatus,
-        payload: u64,
+        payload: P,
     ) -> Self {
         Self {
             cid,
             status,
             sq_head_pointer: 0,
             _sq_id: 0,
-            payload: payload.to_le_bytes(),
+            payload: payload.raw().to_le_bytes(),
             _pd: PhantomData,
         }
     }
@@ -194,6 +194,16 @@ impl CompletionStatus {
         Self::new(status, false, None)
     }
 
+    pub fn new_from_general(status: GeneralStatus) -> Self {
+        match status {
+            GeneralStatus::General(s) => Self::new_simple(s),
+            GeneralStatus::Command(s) => Self::new_simple(s),
+            GeneralStatus::Media(s) => Self::new_simple(s),
+            GeneralStatus::Path(s) => Self::new_simple(s),
+            GeneralStatus::Fabrics(s) => Self::new_simple(s),
+        }
+    }
+
     pub fn new<S: StatusCodeSet>(
         status: S,
         more: bool,
@@ -210,6 +220,16 @@ impl CompletionStatus {
     }
 }
 
+pub trait CompletionData: Sized {
+    fn raw(&self) -> u64;
+}
+
+impl CompletionData for u64 {
+    fn raw(&self) -> u64 {
+        *self
+    }
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum RetryDelay {
     Now = 0,
@@ -218,7 +238,9 @@ pub enum RetryDelay {
     DelayThree,
 }
 
-trait StatusCodeSet: zerocopy::IntoBytes + zerocopy::Immutable + Copy + Clone {
+pub(crate) trait StatusCodeSet:
+    zerocopy::IntoBytes + zerocopy::Immutable + Copy + Clone
+{
     const STATUS_SET: u8;
 
     fn into_raw(self) -> u8 {
