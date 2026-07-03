@@ -36,6 +36,7 @@ pub(crate) struct ControllerId(pub(crate) u16);
 impl ControllerId {
     pub(crate) const DYN_ALLOC_CTL: Self = Self(0xffff);
     pub(crate) const STATIC_AUTO_CTL: Self = Self(0xfffe);
+    pub(crate) const INVALID_ID_RANGE: core::ops::Range<u16> = 0xfff0..0xffff;
 }
 
 mod proeprties {
