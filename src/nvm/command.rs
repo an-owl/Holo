@@ -27,8 +27,14 @@ pub(crate) struct SqeHeader {
 }
 
 #[repr(transparent)]
-#[derive(Debug, Copy, Clone, FromBytes, KnownLayout, Immutable)]
+#[derive(Debug, Copy, Clone, PartialOrd, Ord, Eq, PartialEq, FromBytes, KnownLayout, Immutable)]
 pub(crate) struct CommandId(u16);
+
+impl CommandId {
+    pub(crate) fn new(raw: u16) -> Self {
+        Self(raw)
+    }
+}
 
 bitfield! {
     #[derive(Copy, Clone, FromBytes, KnownLayout, Immutable)]
