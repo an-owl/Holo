@@ -1,6 +1,7 @@
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
 pub(super) struct Controller {}
+mod signalling;
 
 trait ControllerProperties {
     /// Gets a property at the specified offset. All properties are returned as a `u64`,

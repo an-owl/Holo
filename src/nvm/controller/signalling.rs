@@ -1,0 +1,192 @@
+//! This module contains types used for messaging between the controller and command queues.
+
+use futures_util::poll;
+use std::pin::pin;
+use std::task::Poll;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+/// Creates a new messaging pair.
+pub(super) fn create_fifo() -> (ControllerFifo, QueueFifo) {
+    let (ones, oner) = unbounded_channel();
+    let (twos, twor) = unbounded_channel();
+    let (threes, threer) = unbounded_channel();
+
+    let ctl = ControllerFifo {
+        tx: ones,
+        rx: twor,
+        urgent_message: threer,
+    };
+
+    let queue = QueueFifo {
+        tx: twos,
+        rx: oner,
+        urgent_message: threes,
+    };
+
+    (ctl, queue)
+}
+
+/// A FIFO to send and receive messages from the controller.
+///
+/// The FIFO contains a priority message queue that is used to send messages that should be
+/// received and handled immediately.
+pub(super) struct ControllerFifo {
+    tx: UnboundedSender<QueueMessage>,
+    rx: UnboundedReceiver<ControllerMessage>,
+    urgent_message: UnboundedReceiver<ControllerMessage>,
+}
+
+impl ControllerFifo {
+    pub(super) fn unbound() -> Self {
+        Self {
+            tx: unbounded_channel().0,
+            rx: unbounded_channel().1,
+            urgent_message: unbounded_channel().1,
+        }
+    }
+
+    pub(super) fn send(
+        &self,
+        message: QueueMessage,
+    ) -> Result<(), tokio::sync::mpsc::error::SendError<QueueMessage>> {
+        self.tx.send(message)
+    }
+
+    /// Attempts to receive a message. Returns `Err(())` if the other sender is closed.
+    ///
+    /// This fn will not block, If there are no messages to receive it will return `Ok(None)`,
+    /// but the task will be woken if a message arrives.
+    pub(super) async fn try_recv(&mut self) -> Result<Option<ControllerMessage>, ()> {
+        match poll!(pin!(self.urgent_message.recv())) {
+            Poll::Ready(Some(msg)) => return Ok(Some(msg)),
+            Poll::Ready(None) => return Err(()),
+            Poll::Pending => {}
+        };
+
+        match poll!(pin!(self.rx.recv())) {
+            Poll::Ready(Some(msg)) => Ok(Some(msg)),
+            Poll::Pending => Ok(None),
+            Poll::Ready(None) => Err(()),
+        }
+    }
+}
+
+/// Contains a Queue
+pub(super) struct QueueFifo {
+    tx: UnboundedSender<ControllerMessage>,
+    rx: UnboundedReceiver<QueueMessage>,
+    urgent_message: UnboundedSender<ControllerMessage>,
+}
+
+impl QueueFifo {
+    pub(super) fn unbound() -> Self {
+        Self {
+            tx: unbounded_channel().0,
+            rx: unbounded_channel().1,
+            urgent_message: unbounded_channel().0,
+        }
+    }
+
+    pub(super) fn send(
+        &mut self,
+        message: ControllerMessage,
+    ) -> Result<(), tokio::sync::mpsc::error::SendError<ControllerMessage>> {
+        self.tx.send(message)
+    }
+
+    pub(super) fn send_urgent_message(
+        &mut self,
+        message: ControllerMessage,
+    ) -> Result<(), tokio::sync::mpsc::error::SendError<ControllerMessage>> {
+        self.urgent_message.send(message)
+    }
+
+    pub(super) async fn try_recv(&mut self) -> Result<Option<QueueMessage>, ()> {
+        match poll!(pin!(self.rx.recv())) {
+            Poll::Pending => Ok(None),
+            Poll::Ready(None) => Err(()),
+            Poll::Ready(Some(m)) => Ok(Some(m)),
+        }
+    }
+}
+
+pub(super) enum ControllerMessage {
+    StartCommands(u16),
+    Reset,
+    PowerOff,
+    PowerOffUrgent,
+    #[cfg(test)]
+    Test,
+    #[cfg(test)]
+    Test2,
+}
+
+pub(super) enum QueueMessage {
+    CommandComplete,
+    #[cfg(test)]
+    Test,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn receives_data() {
+        let (mut ctl, mut que) = create_fifo();
+
+        ctl.send(QueueMessage::Test).unwrap();
+        que.try_recv().await.unwrap().unwrap();
+
+        que.send(ControllerMessage::Test).unwrap();
+        ctl.try_recv().await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn receives_urgent_data() {
+        let (mut ctl, mut que) = create_fifo();
+
+        que.send_urgent_message(ControllerMessage::Test).unwrap();
+        que.send(ControllerMessage::Test2).unwrap();
+
+        assert!(matches!(
+            ctl.try_recv().await.unwrap().unwrap(),
+            ControllerMessage::Test
+        ));
+    }
+
+    #[tokio::test]
+    async fn receives_all_data() {
+        let (ctl, mut que) = create_fifo();
+        const TEST_MESSAGE_COUNT: usize = 1000;
+
+        let ctl = tokio::spawn(async move {
+            let mut tx_count = 0;
+            while tx_count < TEST_MESSAGE_COUNT {
+                if tx_count < 1000 {
+                    ctl.send(QueueMessage::Test).unwrap();
+                    tx_count += 1;
+                }
+                tokio::time::sleep(Duration::from_millis(rand::random_range(0..10))).await;
+            }
+        });
+
+        let port = tokio::spawn(async move {
+            let mut rx_count = 0;
+            while rx_count < TEST_MESSAGE_COUNT {
+                match que.try_recv().await {
+                    Ok(Some(QueueMessage::Test)) => rx_count += 1,
+                    Ok(None) => {}
+                    _ => panic!(),
+                }
+                tokio::time::sleep(Duration::from_millis(rand::random_range(0..10))).await;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            assert!(matches!(que.try_recv().await, Err(())))
+        });
+
+        ctl.await.unwrap();
+        port.await.unwrap();
+    }
+}
