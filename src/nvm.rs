@@ -145,7 +145,7 @@ mod tests {
     use futures_util::future::BoxFuture;
     use std::sync::Arc;
 
-    struct TestPort;
+    pub struct TestPort;
 
     impl crate::fabric::Port for TestPort {
         fn receive(&mut self) -> BoxFuture<'_, anyhow::Result<Message>> {
@@ -153,7 +153,9 @@ mod tests {
                 // note: Captured from Wireshark
                 Ok(Message::Capsule {
                     command: *include_bytes!("../tests/packets/connect-args"),
-                    command_data: Box::from(*include_bytes!("../tests/packets/connect-data")),
+                    command_data: Box::from(*include_bytes!(
+                        "../tests/packets/connect-data-ctl-ffff"
+                    )),
                 })
             }
             .boxed()
