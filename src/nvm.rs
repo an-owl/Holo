@@ -5,10 +5,10 @@ use tracing::{Level, error, instrument, span};
 mod command;
 mod controller;
 
-pub type MessageSubsystem = Subsystem<ControllerDynamic>;
+pub type MessageSubsystem = Subsystem;
 
-pub struct Subsystem<Ctl> {
-    controllers: Ctl,
+pub struct Subsystem {
+    controllers: ControllerDynamic,
     fabric: Vec<Box<dyn FabricManagement>>,
 }
 
@@ -18,16 +18,16 @@ impl<Fab: FabricManagement + crate::fabric::FabricInit> Subsystem<ControllerDyna
     /// The configuration mass be passed in the TOML format.
 
     #[instrument(skip_all)]
-    pub fn new(config: &str) -> anyhow::Result<Arc<Self>> {
+    pub fn new<Fab: FabricManagement + crate::fabric::FabricInit>(
+        config: &str,
+    ) -> anyhow::Result<Arc<Self>> {
         let fabrics = locate_fabrics_config(config)?;
         Ok(Arc::new(Self {
             controllers: ControllerDynamic::new(),
-            fabric: Vec::from([Box::new(Fab::init(&fabrics)? as Box<dyn FabricManagement>)]),
+            fabric: Vec::from([Box::new(Fab::init(&fabrics)?) as Box<dyn FabricManagement>]),
         }))
     }
-}
 
-impl Subsystem<ControllerDynamic> {
     pub async fn run(self: Arc<Self>) {
         self.connect_management().await;
     }
@@ -180,7 +180,7 @@ mod tests {
 
     #[tokio::test]
     async fn connect() {
-        let sys: Subsystem<_, crate::fabric::tcp::TcpManager> = Subsystem {
+        let sys: Subsystem = Subsystem {
             controllers: ControllerDynamic::new(),
             fabric: vec![],
         };
