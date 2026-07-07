@@ -138,6 +138,10 @@ pub(super) enum QueueMessage {
     /// Signals idleness.
     /// Queues must indicate to the controller whether they have commands outstanding,
     /// so the controller knows whether to schedule commands to this queue.
+    ///
+    /// Queues should send this with `false` when it has no outstanding commands to start,
+    /// regardless of whether commands are currently being executed.
+    /// Likewise, it should send `true` when any commands have become available.
     Idle(bool),
     #[cfg(test)]
     Test,
