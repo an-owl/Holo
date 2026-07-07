@@ -111,7 +111,17 @@ impl QueueFifo {
 }
 
 pub(super) enum ControllerMessage {
+    /// A message to the queue to start the number of indicated commands.
+    /// If the queue does not have enough commands to start then it should respond with [QueueMessage::CommandComplete]
+    /// `StartCommands.0 - available_commands`, to indicate that the commands aren't started,
+    /// then should follow it with [`QueueMessage::Idle`]`(true)` when no commands are outstanding.
+    ///
+    /// Fused commands and commands that otherwise block execution should
     StartCommands(u16),
+
+    /// Indicates that the controller is starting a reset.
+    /// All commands should be aborted immediately, [`QueueMessage::Idle`]`(true)` should be sent,
+    /// and the queue should exit.
     Reset,
     PowerOff,
     PowerOffUrgent,
@@ -122,7 +132,13 @@ pub(super) enum ControllerMessage {
 }
 
 pub(super) enum QueueMessage {
-    CommandComplete,
+    /// Indicates that "N" commands have been completed.
+    /// Completions should be submitted immediately, they should not be cascaded.
+    CommandComplete(u16),
+    /// Signals idleness.
+    /// Queues must indicate to the controller whether they have commands outstanding,
+    /// so the controller knows whether to schedule commands to this queue.
+    Idle(bool),
     #[cfg(test)]
     Test,
 }
