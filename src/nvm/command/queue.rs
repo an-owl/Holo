@@ -19,6 +19,11 @@ impl SubmissionQueue {
         }
     }
 
+    /// Returns the number of commands in the queue.
+    pub(crate) fn len(&self) -> usize {
+        self.queue.len()
+    }
+
     /// Push a SQE to the submission queue.
     ///
     /// Returns `Err(())` if the queue overflows.
