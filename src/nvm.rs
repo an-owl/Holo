@@ -71,6 +71,9 @@ trait ControllerAlloc {
         cid: ControllerId,
     ) -> Result<Arc<Controller>, command::GeneralStatus>;
 
+    /// Allocates a new controller for a connect command with [ControllerId::DYN_ALLOC_CTL]
+    ///
+    /// Returns [command::FabricsStatus::ControllerBusy] when no controllers are available.
     async fn allocate_controller(&self) -> Result<Arc<Controller>, command::GeneralStatus>;
 }
 
