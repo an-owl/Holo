@@ -1,6 +1,8 @@
-use crate::fabric::{FabricManagement, Message, Port, locate_fabrics_config};
+use crate::fabric::{FabricManagement, Port, locate_fabrics_config};
+use crate::nvm::controller::{ConnectedQueue, Controller, ControllerId};
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use tracing::{Level, error, instrument, span};
+use tracing::{Level, debug, error, instrument, span, trace};
 
 mod command;
 mod controller;
@@ -126,13 +128,22 @@ impl ControllerAlloc for ControllerDynamic {
             }
         }
 
+        // Controllers are contiguous, append one.
+        if tgt_id.is_none() && ControllerId::INVALID_ID_RANGE.start > l.len() as u16 {
+            tgt_id = Some(ControllerId(l.len() as u16))
+        }
+
+        drop(l);
         let tgt_id = tgt_id
             .ok_or(command::GeneralStatus::Fabrics(
                 command::FabricsStatus::ControllerBusy,
             ))
-            .inspect_err(|_| trace!("Failed to allocate controller"))?;
+            .inspect_err(|_| error!("Failed to allocate controller"))?;
+
         debug!("Allocating controller {:?}", tgt_id);
-        Ok(Arc::new(Controller::new(tgt_id)))
+        let ctl = Arc::new(Controller::new(tgt_id));
+        self.allocated.write().await.insert(tgt_id, ctl.clone());
+        Ok(ctl)
     }
 }
 
