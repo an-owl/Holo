@@ -6,6 +6,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 pub(super) mod admin;
 pub(super) mod fabrics;
 pub(super) mod queue;
+pub(crate) mod sgl;
 
 #[repr(C)]
 #[derive(Debug, FromBytes, KnownLayout, Immutable)]
@@ -14,7 +15,7 @@ pub struct SubmissionQueueEntry {
     pub(crate) nsid: NamespaceId,
     pub(crate) dword_2: [u32; 2],
     pub(crate) metadata_ptr: u64,
-    pub(crate) data_ptr: DataPointer,
+    pub(crate) data_ptr: sgl::SglDescriptorRaw,
     pub(crate) dword_10: [u32; 6],
 }
 
