@@ -6,12 +6,14 @@ use crate::nvm::command::queue::SubmissionQueue;
 use crate::nvm::command::{
     CommandId, FabricsStatus, GeneralStatus, NvmeCommandStatus, SubmissionQueueEntry,
 };
+use crate::nvm::controller::signalling::QueueMessage;
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::num::NonZeroU16;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Weak, atomic};
-use tracing::{debug, error, instrument};
+use std::sync::{Arc, atomic};
+use std::task::Poll;
+use tracing::{debug, error, instrument, trace, warn};
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
 mod signalling;
@@ -171,6 +173,9 @@ pub(super) struct QueueWorker<Q> {
     queue: SubmissionQueue,
     data: BTreeMap<CommandId, Vec<Box<[u8]>>>,
     signal: signalling::ControllerFifo,
+    /// Indicates the number of commands that this queue may start.
+    /// The controller must allow queues to schedule a count of commands.
+    available_commands: u16,
     _phantom: PhantomData<Q>,
 }
 
@@ -182,6 +187,7 @@ impl QueueWorker<Unbound> {
             queue: SubmissionQueue::new(u16::MAX, 0),
             data: BTreeMap::new(),
             signal: signalling::ControllerFifo::unbound(),
+            available_commands: 0,
             _phantom: PhantomData,
         }
     }
@@ -220,6 +226,7 @@ impl QueueWorker<Unbound> {
                                                 queue: self.queue,
                                                 data: self.data,
                                                 signal: ctl,
+                                                available_commands: 0,
                                                 _phantom: PhantomData,
                                             };
                                             let Some(subsys_nqn) =
@@ -272,6 +279,7 @@ impl QueueWorker<Unbound> {
                                                 queue: self.queue,
                                                 data: self.data,
                                                 signal: ctl,
+                                                available_commands: 0,
                                                 _phantom: PhantomData,
                                             };
 
