@@ -192,13 +192,18 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn connect() {
-        let sys: Subsystem = Subsystem {
-            controllers: ControllerDynamic::new(),
-            fabric: vec![],
+    #[test]
+    fn connect() {
+        let rt = tokio::runtime::LocalRuntime::new().unwrap();
+
+        let t = async {
+            let sys: Subsystem = Subsystem {
+                controllers: ControllerDynamic::new(),
+                fabric: vec![],
+            };
+            let sys = Arc::new(sys);
+            sys.wait_for_connect_command(Box::new(TestPort)).await;
         };
-        let sys = Arc::new(sys);
-        sys.wait_for_connect_command(Box::new(TestPort)).await;
+        rt.block_on(t);
     }
 }
