@@ -519,3 +519,25 @@ impl<S: StatusCodeSet> From<S> for GeneralStatus {
         StatusCodeSet::into_generic(s)
     }
 }
+
+/// Indicates command data direction.
+#[repr(C)]
+#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Debug)]
+pub enum CommandDataDirection {
+    None = 0,
+    Write = 1,
+    Read = 2,
+    Bidirectional = 3,
+}
+
+impl CommandDataDirection {
+    pub fn from_u8(value: u8) -> Self {
+        match value & 0x3 {
+            0 => CommandDataDirection::None,
+            1 => CommandDataDirection::Write,
+            2 => CommandDataDirection::Read,
+            3 => CommandDataDirection::Bidirectional,
+            _ => unreachable!(),
+        }
+    }
+}
