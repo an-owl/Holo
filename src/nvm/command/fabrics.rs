@@ -11,7 +11,7 @@ pub(crate) struct FabricsCommand {
     pub(crate) opcode: FabricOpcode,
     pub(crate) cid: CommandId,
     pub(crate) data_transfer: TransferType,
-    pub(crate) sgl: super::DataPointer,
+    pub(crate) sgl: super::sgl::SglDescriptorRaw,
     command_specific: [u8; 24],
 }
 
