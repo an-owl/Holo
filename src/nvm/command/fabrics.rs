@@ -65,7 +65,7 @@ pub(crate) enum FabricHeaderOpcode {
 
 #[repr(u8)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq, TryFromBytes, KnownLayout, Immutable)]
-enum FabricOpcode {
+pub enum FabricOpcode {
     PropertySet = 0x00,
 
     /// Attempts to connect to the controller.
