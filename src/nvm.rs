@@ -14,7 +14,7 @@ pub struct Subsystem {
     fabric: Vec<Box<dyn FabricManagement>>,
 }
 
-impl<Fab: FabricManagement + crate::fabric::FabricInit> Subsystem<ControllerDynamic> {
+impl Subsystem {
     /// Crates a new subsystem using the provided configuration.
     ///
     /// The configuration mass be passed in the TOML format.
