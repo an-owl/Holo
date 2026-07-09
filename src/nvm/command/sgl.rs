@@ -12,7 +12,7 @@ pub(crate) struct SglDescriptorRaw {
 }
 
 #[derive(Debug, FromBytes, KnownLayout, Immutable)]
-struct DescriptorTag(u8);
+pub(crate) struct DescriptorTag(u8);
 bitfield::bitfield_bitrange!(struct DescriptorTag(u8));
 
 impl DescriptorTag {
