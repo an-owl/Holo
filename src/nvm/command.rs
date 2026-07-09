@@ -540,4 +540,12 @@ impl CommandDataDirection {
             _ => unreachable!(),
         }
     }
+
+    /// Indicates whether the controller must receive data before command execution begins.
+    pub fn inbound(self) -> bool {
+        match self {
+            CommandDataDirection::Write | CommandDataDirection::Bidirectional => true,
+            CommandDataDirection::Read | CommandDataDirection::None => false,
+        }
+    }
 }
