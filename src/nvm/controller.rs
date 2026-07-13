@@ -4,15 +4,20 @@ use crate::nvm::ControllerAlloc;
 use crate::nvm::command::fabrics::{FabricsCommand, FabricsCommandResult};
 use crate::nvm::command::queue::SubmissionQueue;
 use crate::nvm::command::{
-    CommandId, FabricsStatus, GeneralStatus, NvmeCommandStatus, SubmissionQueueEntry,
+    CommandDataDirection, CommandId, Complete, CompletionQueueEntry, CompletionStatus,
+    FabricsStatus, GeneralStatus, NvmeCommandStatus, NvmeGenericStatus, SubmissionQueueEntry,
 };
-use crate::nvm::controller::signalling::QueueMessage;
+use crate::nvm::controller::signalling::{ControllerMessage, QueueMessage};
+use futures_util::poll;
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::marker::PhantomData;
 use std::num::NonZeroU16;
+use std::pin::pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, atomic};
 use std::task::Poll;
+use tokio::task::JoinHandle;
 use tracing::{debug, error, instrument, trace, warn};
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
@@ -176,6 +181,8 @@ pub(super) struct QueueWorker<Q> {
     /// Indicates the number of commands that this queue may start.
     /// The controller must allow queues to schedule a count of commands.
     available_commands: u16,
+    cmd_running: Vec<JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>>,
+
     _phantom: PhantomData<Q>,
 }
 
@@ -188,6 +195,7 @@ impl QueueWorker<Unbound> {
             data: BTreeMap::new(),
             signal: signalling::ControllerFifo::unbound(),
             available_commands: 0,
+            cmd_running: vec![],
             _phantom: PhantomData,
         }
     }
@@ -227,6 +235,7 @@ impl QueueWorker<Unbound> {
                                                 data: self.data,
                                                 signal: ctl,
                                                 available_commands: 0,
+                                                cmd_running: Vec::new(),
                                                 _phantom: PhantomData,
                                             };
                                             let Some(subsys_nqn) =
@@ -280,6 +289,7 @@ impl QueueWorker<Unbound> {
                                                 data: self.data,
                                                 signal: ctl,
                                                 available_commands: 0,
+                                                cmd_running: vec![],
                                                 _phantom: PhantomData,
                                             };
 
@@ -331,6 +341,43 @@ impl QueueWorker<Unbound> {
 
 // todo: These should probably all be `&self`
 impl<Q> QueueWorker<Q> {
+    #[instrument(skip(self))] // todo: Add queue ID and, controller ID fields.
+    pub(super) async fn run(mut self) {
+        loop {
+            self.manage_ingest().await;
+            self.handle_signal().await;
+            for i in &mut self.cmd_running {
+                match poll!(i) {
+                    Poll::Ready(complete) => todo!("Submit completion, to controller and port"),
+                    Poll::Pending => continue,
+                }
+            }
+        }
+    }
+
+    async fn handle_signal(&mut self) {
+        if let Some(msg) = self
+            .signal
+            .try_recv()
+            .await
+            .expect("Controller closed fifo unexpectedly")
+        {
+            match msg {
+                // Controller must ensure that this never overflows.
+                ControllerMessage::StartCommands(n) => {
+                    self.available_commands = self.available_commands.strict_add(n)
+                }
+                ControllerMessage::Reset
+                | ControllerMessage::PowerOffUrgent
+                | ControllerMessage::PowerOff => {
+                    todo!()
+                }
+                #[cfg(test)]
+                ControllerMessage::Test | ControllerMessage::Test2 => unreachable!(),
+            }
+        }
+    }
+
     /// Receives and sorts messages.
     ///
     /// If a command is ready to be executed then this returns `Ok(true)`.
@@ -374,6 +421,131 @@ impl<Q> QueueWorker<Q> {
                 return Err(FabricError::IsShutdown);
             }
         }
+    }
+
+    /// Polls [Self::ingest]. If the command state is changed (i.e. new commands/data present)
+    /// then this will try to start commands.
+    ///
+    /// This fn will return immediately.
+    async fn manage_ingest(&mut self) {
+        // Getting some weird use after free errors, so bless this mess.
+        let fut = self.ingest();
+        let rc = futures_util::poll!(pin!(fut));
+
+        let try_start;
+
+        match rc {
+            Poll::Ready(Ok(true)) => {
+                try_start = true;
+                // Command is added, so this has increased from `0` to `1`
+                if self.queue.len() == 1 {
+                    let Ok(()) = self.signal.send(QueueMessage::Idle(false)) else {
+                        // Fixme?
+                        panic!("What? Controller is gone?")
+                    };
+                }
+            }
+            Poll::Ready(Ok(false)) => {
+                try_start = true;
+                warn!("Received non-command, but this is not handled.")
+            }
+            Poll::Ready(Err(e)) => {
+                todo!()
+            }
+            Poll::Pending => return,
+        }
+        if try_start {
+            while let Some(j) = self.try_start_command() {
+                self.cmd_running.push(j)
+            }
+        }
+    }
+
+    /// Searches the submission queue for commands that may be run.
+    /// On success this returns a [JoinHandle] for the command and updates the
+    /// available commands.
+    ///
+    /// When no commands can be executed then this fn will yield it's available commands.
+    #[instrument(skip(self))]
+    fn try_start_command(
+        &mut self,
+    ) -> Option<JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>> {
+        let mut count = 0;
+        while let Some(command) = self.queue.inspect(count) {
+            if self.available_commands == 0 {
+                break;
+            }
+            count += 1;
+
+            debug!("Attempting to start command {command:?}");
+            if CommandDataDirection::from_u8(command.header.command_opcode).inbound() {
+                let data = match self.data.entry(command.header.command_id) {
+                    Entry::Vacant(_) => continue,
+                    Entry::Occupied(e) => e.remove(),
+                };
+                let Some((command, sqh)) = self.queue.pop() else {
+                    unreachable!()
+                };
+
+                trace!("sq_ptr: {sqh:#x}");
+                let rc = self.try_start_command_inner(sqh, command, data);
+                if rc.is_some() {
+                    self.available_commands -= 1
+                };
+                return rc;
+            }
+        }
+
+        if self.available_commands != 0 {
+            self.signal
+                .send(QueueMessage::CommandComplete(core::mem::take(
+                    &mut self.available_commands,
+                )))
+                .expect("Controller pipe closed early");
+        }
+
+        None
+    }
+
+    /// Attempts to start the given command. On success returns a [JoinHandle]
+    /// that returns a [CompletionQueueEntry] and vectored return data.
+    ///
+    /// This will fail either if.
+    ///  * The command data has not been delivered.
+    ///  * Command execution is currently blocked.
+    ///  * `cmd` is a fabrics command.
+    #[instrument(skip(self))]
+    fn try_start_command_inner(
+        &mut self,
+        head: u16,
+        cmd: SubmissionQueueEntry,
+        data: Vec<Box<[u8]>>,
+    ) -> Option<JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>> {
+        if cmd.header.command_opcode
+            == crate::nvm::command::fabrics::FabricHeaderOpcode::Fabrics as u8
+        {
+            return None;
+        }
+
+        if (CommandDataDirection::from_u8(cmd.header.command_opcode) != CommandDataDirection::None)
+            || data.len() > 0
+        {
+            warn!("Command data not ready");
+            return None;
+        }
+
+        // Currently Just abort the command.
+        Some(tokio::spawn(async move {
+            (
+                CompletionQueueEntry::new(
+                    cmd.header.command_id,
+                    CompletionStatus::new_simple(NvmeGenericStatus::InvalidCommandOpcode),
+                    head,
+                    0,
+                ),
+                Vec::new(),
+            )
+        }))
     }
 
     /// Fetches a submission queue entry from the queue that is ready for execution.
