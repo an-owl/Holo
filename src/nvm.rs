@@ -52,17 +52,12 @@ impl Subsystem {
         }
     }
 
-    async fn wait_for_connect_command(self: Arc<Self>, mut port: Box<dyn Port>) {
-        span!(Level::TRACE, "Connect-pending");
-        // todo: Timeout
-        match port.receive().await {
-            Ok(Message::Capsule { .. }) => {
-                todo!()
-            }
-            e => {
-                error!("Expected connect command got {e:?}");
-                return;
-            }
+    #[instrument(skip_all)]
+    async fn wait_for_connect_command(self: Arc<Self>, port: Box<dyn Port>) {
+        let unbound = controller::QueueWorker::new(port, self);
+        match unbound.connect().await {
+            ConnectedQueue::Admin(bound) => bound.run().await,
+            ConnectedQueue::IoQueue(bound) => bound.run().await,
         }
     }
 }
