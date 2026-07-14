@@ -396,9 +396,16 @@ pub(crate) enum PDUType {
 #[derive(TryFromBytes, KnownLayout, IntoBytes, Immutable, Debug, Copy, Clone)]
 pub(super) struct PduFlags(u8);
 
+impl PduFlags {
+    const HEADER_DIGEST: u8 = 1 << 0;
+    const DATA_DIGEST: u8 = 1 << 1;
+    const DATA_LAST_PDU: u8 = 1 << 2;
+    const DATA_TX_SUCCESS: u8 = 1 << 3;
+}
+
 impl PDUType {
     pub(super) const fn digest(&self, flags: &PduFlags) -> (bool, bool) {
-        let t = flags.0 & 3;
+        let t = flags.0 & PduFlags::HEADER_DIGEST | PduFlags::DATA_DIGEST;
         match (self, t) {
             (
                 PDUType::IcReq
@@ -754,7 +761,7 @@ impl PduHeader for H2CData {
 
 impl H2CData {
     pub(crate) fn is_last(&self) -> bool {
-        self.common_header.flags.0 & 1 << 2 != 0
+        self.common_header.flags.0 & PduFlags::DATA_LAST_PDU != 0
     }
 }
 type C2HData = H2CData;
