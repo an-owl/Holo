@@ -695,6 +695,25 @@ pub(crate) struct CapsuleResp {
     response: [u8; 16],
 }
 
+impl CapsuleResp {
+    pub(super) const fn new(hdgst: bool, response: [u8; 16]) -> Self {
+        let mut len = CAPSULE_RESP_LEN;
+        if hdgst {
+            len += 4;
+        }
+        Self {
+            common_header: CommonHeader {
+                pdu_type: PDUType::CapsuleResp,
+                flags: PduFlags(hdgst as u8),
+                header_len: CAPSULE_RESP_LEN as u8,
+                data_offset: 0, // Reserved
+                pdu_length: len as u32,
+            },
+            response,
+        }
+    }
+}
+
 impl PduHeader for CapsuleResp {
     fn header(&self) -> &CommonHeader {
         &self.common_header
