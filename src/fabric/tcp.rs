@@ -1038,3 +1038,92 @@ impl StagedData {
         self.data.clear();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    macro_rules! timeout {
+        ($ex:expr) => {
+            timeout(Duration::from_secs(1), $ex).await.unwrap()
+        };
+    }
+
+    /// Checks that the TCP manager *actually* spits out connected ports
+    #[tokio::test]
+    async fn come_alive() {
+        let manager = TcpManager {
+            ip_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ports: tokio::sync::RwLock::new(Vec::from([TcpListener::bind(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                0,
+            ))
+            .await
+            .unwrap()])),
+        };
+
+        let mut socket = TcpStream::connect(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            manager.ports.read().await[0].local_addr().unwrap().port(),
+        ))
+        .await
+        .unwrap();
+        socket
+            .write(include_bytes!("../../tests/packets/tcp-pdu/icreq"))
+            .await
+            .unwrap();
+        timeout!(manager.connect()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn rx_command() {
+        let ctl_listen = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .unwrap();
+
+        let mut host = TcpStream::connect(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ctl_listen.local_addr().unwrap().port(),
+        ))
+        .await
+        .unwrap();
+
+        let t = ctl_listen.accept().await.unwrap();
+        let (ctl_stream, ctl_sink) = t.0.into_split();
+
+        let mut port = TcpPort {
+            address: t.1,
+            stream: tokio::sync::Mutex::new(ctl_stream),
+            sink: Arc::new(tokio::sync::Mutex::new(ctl_sink)),
+            header_digest_enable: false.into(),
+            data_digest_enable: false.into(),
+            maximum_r2t: 1.into(),
+            data_alignment: 4.into(),
+            data: DataHopper::new(),
+        };
+
+        host.write(include_bytes!("../../tests/packets/tcp-pdu/connect-full"))
+            .await
+            .unwrap();
+
+        let Message::Capsule {
+            command,
+            command_data,
+        } = timeout!(port.receive()).unwrap()
+        else {
+            panic!("Expected capsule")
+        };
+
+        assert_eq!(
+            command[..],
+            include_bytes!("../../tests/packets/tcp-pdu/message-cmd")[..]
+        );
+        assert_eq!(
+            command_data[..],
+            include_bytes!("../../tests/packets/tcp-pdu/message-data")[..]
+        );
+    }
+}
