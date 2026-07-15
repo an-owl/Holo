@@ -405,7 +405,7 @@ impl PduFlags {
 
 impl PDUType {
     pub(super) const fn digest(&self, flags: &PduFlags) -> (bool, bool) {
-        let t = flags.0 & PduFlags::HEADER_DIGEST | PduFlags::DATA_DIGEST;
+        let t = flags.0 & (PduFlags::HEADER_DIGEST | PduFlags::DATA_DIGEST);
         match (self, t) {
             (
                 PDUType::IcReq
@@ -783,7 +783,66 @@ impl H2CData {
         self.common_header.flags.0 & PduFlags::DATA_LAST_PDU != 0
     }
 }
-type C2HData = H2CData;
+pub type C2HData = H2CData;
+
+impl C2HData {
+    /// Constructs a new C2HData PDU header.
+    /// The intended usage of the result of this fn is that it is then used to send multiple PDU's
+    /// after configuring the data using [Self::set_payload].
+    #[must_use]
+    pub(super) const fn new(cid: u16, digest: (bool, bool), pad_to: u8) -> Self {
+        let flags = (digest.0 as u8) | ((digest.1 as u8) << 1);
+        let hdgst = if digest.0 { 4 } else { 0 };
+        let offset = (C2H_DATA_LEN + hdgst).next_multiple_of(pad_to as usize);
+        Self {
+            common_header: CommonHeader {
+                pdu_type: PDUType::C2HData,
+                flags: PduFlags(flags),
+                header_len: C2H_DATA_LEN as u8,
+                data_offset: offset as u8,
+                pdu_length: 0,
+            },
+            command_capsule_id: cid,
+            transfer_tag: 0, // Reserved c2h
+            data_offset: 0,
+            data_length: 0,
+            _reserved: [0; _],
+        }
+    }
+
+    /// Configures the header for a payload.
+    ///
+    /// - `pos` indicates the data offset
+    /// - `len` indicates the number of bytes to be transferred.
+    ///
+    /// See the NVMe/TCP specification 1.2 section 3.3.2.1 for info about data buffer ordering.
+    pub(super) const fn set_payload(&mut self, pos: u32, len: u32) {
+        let padded_len = self.common_header.data_offset as u32;
+        let ddgst = if (self.common_header.flags.0 & PduFlags::DATA_DIGEST) != 0 {
+            4
+        } else {
+            0
+        };
+        let pdu_len = len + padded_len + ddgst;
+        self.common_header.pdu_length = pdu_len;
+        self.data_offset = pos;
+        self.data_length += len;
+    }
+
+    /// Indicates this is the last PDU.
+    ///
+    /// This can also optionally set the success bit.
+    /// When the success bit is sent, a completion queue entry must not be sent for this command.
+    ///
+    /// `success` may only be set to `true` when  SQ head updates are disabled.
+    pub(super) const fn last_pdu(&mut self, success: bool) {
+        let mut mask = PduFlags::DATA_LAST_PDU;
+        if success {
+            mask |= PduFlags::DATA_TX_SUCCESS
+        }
+        self.common_header.flags.0 |= mask;
+    }
+}
 
 /// This PDU is sent to the host to inform the host that it may now send a [H2CData] PDU to the controller.
 /// A controller will not accept any [H2CData] PDUs without receiving a corresponding `ReadyToTransfer` PDU.
