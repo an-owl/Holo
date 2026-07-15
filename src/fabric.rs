@@ -35,7 +35,7 @@ pub trait Port: Send {
     fn receive(&mut self) -> BoxFuture<'_, anyhow::Result<Message>>;
 
     /// Send a message to the host.
-    fn send(&mut self, message: &[u8]) -> BoxFuture<'_, anyhow::Result<()>>;
+    fn send(&self, message: Response) -> BoxFuture<'_, anyhow::Result<()>>;
 
     /// Indicates to the port that it should get ready to receive out-of-capsule command data.
     ///
@@ -98,6 +98,18 @@ impl Display for FabricError {
 }
 
 impl std::error::Error for FabricError {}
+
+/// A message sent from the controller to the fabric.
+#[derive(Debug)]
+pub enum Response {
+    /// A completion queue entry with associated data.
+    ///
+    /// If the command does not return data then `completion_data` shall be empty.
+    Capsule {
+        completion: [u8; 16],
+        data: Vec<Box<[u8]>>,
+    },
+}
 
 pub trait FabricInit: Sized + 'static {
     /// Initializes the fabric using the "fabrics" table in the configuration file.

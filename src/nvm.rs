@@ -148,7 +148,7 @@ trait ControllerQueue {
 
 #[cfg(test)]
 mod tests {
-    use crate::fabric::{Message, PortInformation};
+    use crate::fabric::{Message, PortInformation, Response};
     use crate::nvm::{ControllerDynamic, Subsystem};
     use futures_util::FutureExt;
     use futures_util::future::BoxFuture;
@@ -170,7 +170,7 @@ mod tests {
             .boxed()
         }
 
-        fn send(&mut self, _message: &[u8]) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn send(&self, _message: Response) -> BoxFuture<'_, anyhow::Result<()>> {
             todo!()
         }
 

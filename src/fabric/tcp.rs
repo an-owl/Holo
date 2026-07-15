@@ -1,7 +1,9 @@
 use crate::fabric::tcp::pdu::{
     BigErrorStatus, CommonHeader, Header, PDUType, PduHeader, ReadyToTransfer,
 };
-use crate::fabric::{FabricError, FabricInit, FabricManagement, Message, Port, PortInformation};
+use crate::fabric::{
+    FabricError, FabricInit, FabricManagement, Message, Port, PortInformation, Response,
+};
 use anyhow::{anyhow, bail};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
@@ -437,8 +439,8 @@ impl Port for TcpPort {
         .boxed()
     }
 
-    fn send(&mut self, _message: &[u8]) -> BoxFuture<'_, anyhow::Result<()>> {
         todo!()
+    fn send(&self, message: Response) -> BoxFuture<'_, anyhow::Result<()>> {
     }
 
     fn receive_data(&mut self, command: u16, count: u64) -> anyhow::Result<()> {
