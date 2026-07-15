@@ -2,7 +2,7 @@ use crate::fabric::tcp::pdu::{
     BigErrorStatus, CommonHeader, Header, PDUType, PduHeader, ReadyToTransfer,
 };
 use crate::fabric::{
-    FabricError, FabricInit, FabricManagement, Message, Port, PortInformation, Response,
+    FabricError, FabricInit, FabricManagement, Message, Port, PortInformation, Response, iovec,
 };
 use anyhow::{anyhow, bail};
 use futures_util::FutureExt;
@@ -17,12 +17,14 @@ use std::mem::offset_of;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZero;
 use std::pin::{Pin, pin};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use toml::Table;
 use tracing::{Instrument, debug, error, info, instrument, span, trace, warn};
-use zerocopy::try_transmute;
+use zerocopy::{IntoBytes, try_transmute};
 
 mod pdu;
 
@@ -121,7 +123,8 @@ impl FabricInit for TcpManager {
 
 pub struct TcpPort {
     address: SocketAddr,
-    stream: TcpStream,
+    stream: tokio::sync::Mutex<OwnedReadHalf>,
+    sink: Arc<tokio::sync::Mutex<OwnedWriteHalf>>,
 
     header_digest_enable: std::sync::atomic::AtomicBool,
     data_digest_enable: std::sync::atomic::AtomicBool,
@@ -134,9 +137,11 @@ pub struct TcpPort {
 
 impl TcpPort {
     fn new(address: SocketAddr, stream: TcpStream) -> Self {
+        let (stream, sink) = stream.into_split();
         Self {
             address,
-            stream,
+            stream: tokio::sync::Mutex::new(stream),
+            sink: Arc::new(tokio::sync::Mutex::new(sink)),
 
             header_digest_enable: std::sync::atomic::AtomicBool::new(false),
             data_digest_enable: std::sync::atomic::AtomicBool::new(false),
@@ -213,13 +218,14 @@ impl TcpPort {
     async fn fabric_connect(&mut self) -> anyhow::Result<()> {
         let mut ic_buffer = [0u8; pdu::IC_REQ_LEN];
 
-        match futures_util::poll!(pin!(self.stream.readable())) {
+        match futures_util::poll!(pin!(self.stream.get_mut().readable())) {
             Poll::Pending => futures_util::pending!(),
             Poll::Ready(_) => {}
         }
 
         match self
             .stream
+            .get_mut()
             .try_read_vectored(&mut [IoSliceMut::new(&mut ic_buffer)])
         {
             Ok(pdu::IC_REQ_LEN) => {
@@ -295,7 +301,7 @@ impl TcpPort {
     }
 
     async fn send_pdu<'a, H: PduHeader>(
-        &mut self,
+        &self,
         header: &mut H,
         data: &'a [u8],
     ) -> anyhow::Result<()> {
@@ -318,15 +324,17 @@ impl TcpPort {
         Ok(())
     }
 
-    async fn send_data<'a>(&mut self, mut data: &'a mut [IoSlice<'a>]) -> anyhow::Result<()> {
+    async fn send_data<'a>(&self, mut data: &'a mut [IoSlice<'a>]) -> std::io::Result<()> {
+        let sink = self.sink.clone();
+        let mut sink = sink.lock().await;
         while !data.is_empty() {
-            let count = self.stream.write_vectored(data).await?;
+            let count = sink.write_vectored(data).await?;
             IoSlice::advance_slices(&mut data, count);
         }
         Ok(())
     }
 
-    async fn send_error(&mut self, error: BigErrorStatus, err_pdu: &[u8]) -> anyhow::Result<()> {
+    async fn send_error(&self, error: BigErrorStatus, err_pdu: &[u8]) -> anyhow::Result<()> {
         let (mut term_req, err_pdu) = error.into_term_request_with_bytes(err_pdu);
         self.send_pdu(&mut term_req, err_pdu).await?;
         Ok(())
@@ -348,6 +356,103 @@ impl TcpPort {
             None
         }
     }
+
+    async fn send_cqe(&self, completion: [u8; 16]) -> std::io::Result<()> {
+        let hdgst = self
+            .header_digest_enable
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let pdu = pdu::CapsuleResp::new(hdgst, completion);
+        let digest = if hdgst {
+            &crc_fast::crc32_iscsi(&pdu.as_bytes()).to_le_bytes()[..]
+        } else {
+            &[]
+        };
+
+        let mut buffer = iovec!(pdu.as_bytes(), digest);
+        self.send_data(&mut buffer).await
+    }
+
+    #[instrument(level = "debug", skip(self, data), fields(ip = %self.address))]
+    async fn send_command_data(
+        &self,
+        cid: u16,
+        success: bool,
+        data: Vec<Box<[u8]>>,
+    ) -> anyhow::Result<()> {
+        let digest_enable = (
+            self.header_digest_enable
+                .load(std::sync::atomic::Ordering::Relaxed),
+            self.data_digest_enable
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+        let mut pdu_header = pdu::C2HData::new(
+            cid,
+            digest_enable,
+            self.data_alignment
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+        trace!("HDGST: {} - DDGST {}", digest_enable.0, digest_enable.1);
+
+        let xfer_bytes: usize = data.iter().map(|b| b.len()).sum();
+        trace!("Sending {xfer_bytes:#x}:({xfer_bytes}) bytes");
+        let mut bytes_sent = 0;
+
+        const HEADER_VEC_INDEX: usize = 0;
+        const HEADER_DIGEST_VEC_INDEX: usize = 1;
+        const PAD_VEC_INDEX: usize = 2;
+        let pad = [0; 256]; // fixme: Make this static?
+
+        while xfer_bytes - bytes_sent > 0 {
+            debug!("Starting PDU build for offset {bytes_sent:#x}:({bytes_sent})");
+            let mut xfer = tinyvec::ArrayVec::from_array_len([DIoSlice::new(&[]); 16], 3);
+            let mut count = 0;
+
+            for block in &data {
+                if xfer.len() == xfer.capacity() - 1 {
+                    debug!("PDU Vec full");
+                    break;
+                }
+                count += block.len();
+                xfer.push(DIoSlice::new(&block));
+            }
+            debug!("Sending {count:#x}:({count}) bytes");
+            let pad_size = pdu_header.header().data_offset - pdu_header.header().header_len;
+            trace!("Padding: {pad_size}");
+
+            pdu_header.set_payload(bytes_sent as u32, count as u32);
+            bytes_sent += count;
+            if xfer_bytes == bytes_sent {
+                debug!("Last PDU");
+                pdu_header.last_pdu(success);
+            }
+
+            let hdgst = if digest_enable.0 {
+                &crc_fast::crc32_iscsi(pdu_header.as_bytes()).to_le_bytes()[..]
+            } else {
+                &[]
+            };
+
+            let ddgst = if digest_enable.1 {
+                let mut dgst = crc_fast::Digest::new(crc_fast::CrcAlgorithm::Crc32Iscsi);
+                for i in xfer.iter().skip(3) {
+                    dgst.update(i.as_ref());
+                }
+                &(dgst.finalize() as u32).to_le_bytes()[..]
+            } else {
+                &[]
+            };
+
+            xfer[HEADER_VEC_INDEX] = DIoSlice::new(pdu_header.as_bytes());
+            xfer[HEADER_DIGEST_VEC_INDEX] = DIoSlice::new(&hdgst);
+            xfer[PAD_VEC_INDEX] = DIoSlice::new(&pad[..pad_size as usize]);
+            xfer.push(DIoSlice::new(ddgst));
+
+            let slice = DIoSlice::slice_std(xfer.as_mut());
+            self.send_data(slice).await?
+        }
+
+        Ok(())
+    }
 }
 
 impl Port for TcpPort {
@@ -364,7 +469,7 @@ impl Port for TcpPort {
 
             loop {
                 self.request_transfer().await?;
-                let mut pdu = PduReceiver::receive(&mut self.stream).await?;
+                let mut pdu = PduReceiver::receive(self.stream.get_mut()).await?;
                 let (hdgst, ddgst) = pdu.get_digest();
 
                 match (
@@ -439,8 +544,22 @@ impl Port for TcpPort {
         .boxed()
     }
 
-        todo!()
     fn send(&self, message: Response) -> BoxFuture<'_, anyhow::Result<()>> {
+        async {
+            match message {
+                Response::Capsule { completion, data } => {
+                    let Ok(cid_arr) = completion[12..=13].try_into() else {
+                        unreachable!()
+                    };
+                    let cid = u16::from_le_bytes(cid_arr);
+                    self.send_command_data(cid, false, data).await?;
+                    // If `send_command_data()` is called with `success == true` then send_cqe must not be called.
+                    self.send_cqe(completion).await?;
+                    Ok(())
+                }
+            }
+        }
+        .boxed()
     }
 
     fn receive_data(&mut self, command: u16, count: u64) -> anyhow::Result<()> {
@@ -458,6 +577,33 @@ impl Port for TcpPort {
             traddr: self.address.ip().to_string(),
             trsvcid: self.address.port().to_string(),
         }
+    }
+}
+
+#[repr(transparent)]
+#[derive(Copy, Clone)]
+struct DIoSlice<'a>(IoSlice<'a>);
+
+impl<'a> DIoSlice<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self(IoSlice::new(data))
+    }
+
+    fn slice_std(this: &mut [Self]) -> &mut [IoSlice<'a>] {
+        // SAFETY: `Self` is a transparent `IoSlice`
+        unsafe { core::mem::transmute(this) }
+    }
+}
+
+impl AsRef<[u8]> for DIoSlice<'_> {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_ref()
+    }
+}
+
+impl Default for DIoSlice<'_> {
+    fn default() -> Self {
+        Self(IoSlice::new(&[]))
     }
 }
 
@@ -482,8 +628,8 @@ impl PduReceiver {
 
     /// Receive a single PDU from `stream`
     #[inline(always)]
-    #[instrument(skip_all)]
-    async fn receive(stream: &mut TcpStream) -> anyhow::Result<Self> {
+    #[instrument(skip_all, name = "PduReceiver::receive")]
+    async fn receive(stream: &mut OwnedReadHalf) -> anyhow::Result<Self> {
         let mut this = Self::new_uninit();
         let ptr = this.as_mut_ptr();
         let header_buffer = unsafe { &mut (*ptr).header };
