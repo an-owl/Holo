@@ -1126,4 +1126,51 @@ mod tests {
             include_bytes!("../../tests/packets/tcp-pdu/message-data")[..]
         );
     }
+
+    #[tokio::test]
+    async fn tx_completion() {
+        let ctl_listen = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .unwrap();
+
+        let mut host = TcpStream::connect(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ctl_listen.local_addr().unwrap().port(),
+        ))
+        .await
+        .unwrap();
+
+        let t = ctl_listen.accept().await.unwrap();
+        let (ctl_stream, ctl_sink) = t.0.into_split();
+
+        let mut port = TcpPort {
+            address: t.1,
+            stream: tokio::sync::Mutex::new(ctl_stream),
+            sink: Arc::new(tokio::sync::Mutex::new(ctl_sink)),
+            header_digest_enable: false.into(),
+            data_digest_enable: false.into(),
+            maximum_r2t: 1.into(),
+            data_alignment: 4.into(),
+            data: DataHopper::new(),
+        };
+
+        port.send(Response::Capsule {
+            completion: [0; _],
+            data: Vec::from([Vec::from(b"Hello, world!").into_boxed_slice()]),
+        })
+        .await
+        .unwrap();
+
+        let mut buffer = vec![0; 61];
+        let completion = host.read(&mut buffer).await.unwrap();
+
+        assert_eq!(
+            buffer,
+            &[
+                7, 4, 24, 24, 37, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0, 72,
+                101, 108, 108, 111, 44, 32, 119, 111, 114, 108, 100, 33, 5, 0, 24, 0, 24, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ]
+        );
+    }
 }
