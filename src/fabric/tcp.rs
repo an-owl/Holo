@@ -1052,6 +1052,36 @@ mod tests {
         };
     }
 
+    /// Returns a configured [TcpPort] and [TcpStream] that is connected to it.
+    async fn get_test_ports() -> (TcpPort, TcpStream) {
+        let ctl_listen = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .unwrap();
+
+        let mut host = TcpStream::connect(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ctl_listen.local_addr().unwrap().port(),
+        ))
+        .await
+        .unwrap();
+
+        let t = ctl_listen.accept().await.unwrap();
+        let (ctl_stream, ctl_sink) = t.0.into_split();
+
+        let mut port = TcpPort {
+            address: t.1,
+            stream: tokio::sync::Mutex::new(ctl_stream),
+            sink: Arc::new(tokio::sync::Mutex::new(ctl_sink)),
+            header_digest_enable: false.into(),
+            data_digest_enable: false.into(),
+            maximum_r2t: 1.into(),
+            data_alignment: 4.into(),
+            data: DataHopper::new(),
+        };
+
+        (port, host)
+    }
+
     /// Checks that the TCP manager *actually* spits out connected ports
     #[tokio::test]
     async fn come_alive() {
@@ -1080,30 +1110,7 @@ mod tests {
 
     #[tokio::test]
     async fn rx_command() {
-        let ctl_listen = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
-            .await
-            .unwrap();
-
-        let mut host = TcpStream::connect(SocketAddr::new(
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            ctl_listen.local_addr().unwrap().port(),
-        ))
-        .await
-        .unwrap();
-
-        let t = ctl_listen.accept().await.unwrap();
-        let (ctl_stream, ctl_sink) = t.0.into_split();
-
-        let mut port = TcpPort {
-            address: t.1,
-            stream: tokio::sync::Mutex::new(ctl_stream),
-            sink: Arc::new(tokio::sync::Mutex::new(ctl_sink)),
-            header_digest_enable: false.into(),
-            data_digest_enable: false.into(),
-            maximum_r2t: 1.into(),
-            data_alignment: 4.into(),
-            data: DataHopper::new(),
-        };
+        let (mut port, mut host) = get_test_ports().await;
 
         host.write(include_bytes!("../../tests/packets/tcp-pdu/connect-full"))
             .await
@@ -1129,30 +1136,7 @@ mod tests {
 
     #[tokio::test]
     async fn tx_completion() {
-        let ctl_listen = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
-            .await
-            .unwrap();
-
-        let mut host = TcpStream::connect(SocketAddr::new(
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            ctl_listen.local_addr().unwrap().port(),
-        ))
-        .await
-        .unwrap();
-
-        let t = ctl_listen.accept().await.unwrap();
-        let (ctl_stream, ctl_sink) = t.0.into_split();
-
-        let mut port = TcpPort {
-            address: t.1,
-            stream: tokio::sync::Mutex::new(ctl_stream),
-            sink: Arc::new(tokio::sync::Mutex::new(ctl_sink)),
-            header_digest_enable: false.into(),
-            data_digest_enable: false.into(),
-            maximum_r2t: 1.into(),
-            data_alignment: 4.into(),
-            data: DataHopper::new(),
-        };
+        let (port, mut host) = get_test_ports().await;
 
         port.send(Response::Capsule {
             completion: [0; _],
@@ -1162,7 +1146,7 @@ mod tests {
         .unwrap();
 
         let mut buffer = vec![0; 61];
-        let completion = host.read(&mut buffer).await.unwrap();
+        host.read(&mut buffer).await.unwrap();
 
         assert_eq!(
             buffer,
