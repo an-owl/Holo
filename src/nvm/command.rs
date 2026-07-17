@@ -28,7 +28,9 @@ pub(crate) struct SqeHeader {
 }
 
 #[repr(transparent)]
-#[derive(Debug, Copy, Clone, PartialOrd, Ord, Eq, PartialEq, FromBytes, KnownLayout, Immutable)]
+#[derive(
+    Debug, Copy, Clone, PartialOrd, Ord, Eq, PartialEq, FromBytes, KnownLayout, Immutable, IntoBytes,
+)]
 pub(crate) struct CommandId(u16);
 
 impl CommandId {
@@ -123,8 +125,8 @@ impl Debug for DataPointer {
     }
 }
 
-#[repr(C)]
-#[derive(Copy, Clone, Debug)]
+#[repr(C, packed)]
+#[derive(Copy, Clone, Debug, IntoBytes, Immutable)]
 pub struct CompletionQueueEntry<T> {
     pub payload: [u8; 8],
     pub sq_head_pointer: u16,
@@ -135,7 +137,10 @@ pub struct CompletionQueueEntry<T> {
     _pd: PhantomData<T>,
 }
 
+#[derive(Debug, Copy, Clone)]
 pub(crate) enum NoHeadPtr {}
+
+#[derive(Debug, Copy, Clone)]
 pub(crate) enum Complete {}
 
 impl CompletionQueueEntry<Complete> {
@@ -189,7 +194,7 @@ impl CompletionQueueEntry<NoHeadPtr> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, IntoBytes, Immutable)]
 pub struct CompletionStatus(u16);
 
 impl CompletionStatus {
