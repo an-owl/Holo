@@ -1135,6 +1135,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rx_command_no_data() {
+        let (mut port, mut host) = get_test_ports().await;
+
+        host.write(include_bytes!(
+            "../../tests/packets/tcp-pdu/command-no-data"
+        ))
+        .await
+        .unwrap();
+        let message = port.receive().await.unwrap();
+
+        match message {
+            Message::Capsule {
+                command,
+                command_data,
+            } => {
+                assert_eq!(
+                    command,
+                    *include_bytes!("../../tests/packets/tcp-pdu/command-noo-data-sqe")
+                );
+                assert!(command_data.is_empty());
+            }
+            _ => panic!("Expected capsule"),
+        }
+    }
+
+    #[tokio::test]
     async fn tx_completion() {
         let (port, mut host) = get_test_ports().await;
 
