@@ -1,5 +1,5 @@
 use crate::NvmeQualifiedName;
-use crate::fabric::{FabricError, Message};
+use crate::fabric::{FabricError, Message, Response};
 use crate::nvm::ControllerAlloc;
 use crate::nvm::command::fabrics::{FabricsCommand, FabricsCommandResult};
 use crate::nvm::command::queue::SubmissionQueue;
@@ -11,6 +11,7 @@ use crate::nvm::controller::signalling::{ControllerMessage, QueueMessage};
 use futures_util::poll;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::fmt::Formatter;
 use std::marker::PhantomData;
 use std::num::NonZeroU16;
 use std::pin::pin;
@@ -18,7 +19,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, atomic};
 use std::task::Poll;
 use tokio::task::JoinHandle;
-use tracing::{debug, error, instrument, trace, warn};
+use tracing::{debug, error, info, instrument, trace, warn};
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
 mod signalling;
@@ -219,6 +220,7 @@ impl QueueWorker<Unbound> {
                         todo!()
                     };
 
+                    let cid = fab_cmd.cid;
                     // Unwrap: This shouldn't ever have not one argument.
                     // todo: I should probably handle this properly
                     match fce
@@ -226,6 +228,12 @@ impl QueueWorker<Unbound> {
                         .await
                     {
                         FabricsCommandResult::Connect(args, data, _) => {
+                            info!(
+                                queue = args.queue_id,
+                                len = args.sq_size,
+                                controller = ?data.controller_id,
+                                "Connecting",
+                            );
                             match (
                                 data.controller_id == ControllerId::DYN_ALLOC_CTL,
                                 args.queue_id == 0,
@@ -234,7 +242,7 @@ impl QueueWorker<Unbound> {
                                     match self.subsys.controllers.allocate_controller().await {
                                         Ok(controller) => {
                                             let (ctl, que) = signalling::create_fifo();
-                                            let this = QueueWorker::<Admin> {
+                                            let mut this = QueueWorker::<Admin> {
                                                 port: self.port,
                                                 subsys: self.subsys,
                                                 queue: self.queue,
@@ -244,6 +252,7 @@ impl QueueWorker<Unbound> {
                                                 cmd_running: Vec::new(),
                                                 _phantom: PhantomData,
                                             };
+                                            info!("Using controller {}", controller.id);
                                             let Some(subsys_nqn) =
                                                 NvmeQualifiedName::new(&data.subsys_nqn)
                                             else {
@@ -255,6 +264,8 @@ impl QueueWorker<Unbound> {
                                                 todo!("ConnectInvalidParamaters")
                                             };
                                             let host_id = u128::from_le_bytes(data.host_id);
+                                            debug!("Host: {host_nqn}:{host_id:?}");
+                                            debug!("Subsys: {subsys_nqn}");
                                             let Ok(()) = controller
                                                 .configure_admin_queue(
                                                     host_nqn, host_id, subsys_nqn, que,
@@ -263,7 +274,16 @@ impl QueueWorker<Unbound> {
                                             else {
                                                 todo!("InvalidQueueId")
                                             };
-
+                                            this.send_cqe(
+                                                CompletionQueueEntry::new(
+                                                    cid,
+                                                    CompletionStatus::success(),
+                                                    ptr,
+                                                    0u64,
+                                                ),
+                                                Vec::new(),
+                                            )
+                                            .await;
                                             return ConnectedQueue::Admin(this);
                                         }
                                         Err(err) => todo!(),
@@ -564,6 +584,28 @@ impl<Q> QueueWorker<Q> {
 
         let data = self.data.remove(&cid).unwrap_or_default();
         Some((ptr, sqe, data))
+    }
+
+    async fn send_cqe(&mut self, cqe: CompletionQueueEntry<Complete>, data: Vec<Box<[u8]>>) {
+        let out_len = data.iter().map(|d| d.len()).sum::<usize>();
+        info!("Completing: {cqe:?} with {} bytes", out_len);
+
+        let Ok(cqe_raw) = cqe.as_bytes().try_into() else {
+            unreachable!()
+        };
+        match self
+            .port
+            .send(Response::Capsule {
+                completion: cqe_raw,
+                data,
+            })
+            .await
+        {
+            Ok(()) => {}
+            Err(e) => {
+                todo!()
+            }
+        }
     }
 }
 
