@@ -43,6 +43,14 @@ impl SubmissionQueue {
         self.head_pointer = self.head_pointer.wrapping_add(1);
     }
 
+    /// Returns a head pointer for a command which has been skipped.
+    ///
+    /// This should be used for commands that are executed immediately without being queued.
+    pub(crate) fn skip_cmd(&mut self) -> u16 {
+        let rc = self.head_pointer % self.queue_size;
+        self.advance_head();
+        rc as u16
+    }
 
     /// Pops a submission queue entry, returns and increments the SQHP.
     pub(crate) fn pop(&mut self) -> Option<(SubmissionQueueEntry, u16)> {
