@@ -166,6 +166,12 @@ trait ControllerProperties {
 )]
 pub(crate) struct ControllerId(pub(crate) u16);
 
+impl std::fmt::Display for ControllerId {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#X}", self.0)
+    }
+}
+
 impl ControllerId {
     pub(crate) const DYN_ALLOC_CTL: Self = Self(0xffff);
     pub(crate) const STATIC_AUTO_CTL: Self = Self(0xfffe);
