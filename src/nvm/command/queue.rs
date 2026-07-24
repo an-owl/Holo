@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 /// This handles storing pending commands and manages the queue head entry pointer.
 pub(crate) struct SubmissionQueue {
     queue_size: usize,
-    queue: VecDeque<SubmissionQueueEntry>,
+    queue: VecDeque<(SubmissionQueueEntry, u16)>,
     head_pointer: usize,
 }
 
@@ -30,25 +30,30 @@ impl SubmissionQueue {
     /// It is the hosts responsibility to ensure this doesn't overflow.
     pub(crate) fn push(&mut self, entry: SubmissionQueueEntry) -> Result<(), ()> {
         if self.queue.len() <= self.queue_size {
-            self.queue.push_back(entry);
+            self.queue
+                .push_back((entry, (self.head_pointer % self.queue_size) as u16));
+            self.advance_head();
             Ok(())
         } else {
             Err(())
         }
     }
 
+    fn advance_head(&mut self) {
+        self.head_pointer = self.head_pointer.wrapping_add(1);
+    }
+
+
     /// Pops a submission queue entry, returns and increments the SQHP.
     pub(crate) fn pop(&mut self) -> Option<(SubmissionQueueEntry, u16)> {
         let rc = self.queue.pop_front()?;
-        let head_pointer = self.head_pointer;
-        self.head_pointer = self.head_pointer.wrapping_add(1);
-        Some((rc, (head_pointer as u16) % (self.queue_size as u16)))
+        Some(rc)
     }
 
     /// Returns a reference to an SQE.
     ///
     /// This can be used to prefetch data before the command is executed.
     pub(crate) fn inspect(&self, index: usize) -> Option<&SubmissionQueueEntry> {
-        self.queue.get(index)
+        self.queue.get(index).map(|e| &e.0)
     }
 }
