@@ -65,3 +65,58 @@ impl SubmissionQueue {
         self.queue.get(index).map(|e| &e.0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_pop() {
+        let mut queue = SubmissionQueue::new(1024, 0);
+        queue.push(zerocopy::transmute!([0u8; 64])).unwrap();
+        queue.push(zerocopy::transmute!([0u8; 64])).unwrap();
+        queue.push(zerocopy::transmute!([0u8; 64])).unwrap();
+
+        queue.pop();
+        queue.pop();
+        queue.pop();
+        queue.pop().ok_or(()).unwrap_err()
+    }
+
+    #[test]
+    fn inspect() {
+        let mut queue = SubmissionQueue::new(1024, 0);
+        let mut r = [0u8; 64];
+        queue.push(zerocopy::transmute!(r)).unwrap();
+        r[2] = 1;
+        queue.push(zerocopy::transmute!(r)).unwrap();
+        r[2] = 2;
+        queue.push(zerocopy::transmute!(r)).unwrap();
+
+        assert_eq!(queue.inspect(0).unwrap().header.command_id.0, 0);
+        assert_eq!(queue.inspect(1).unwrap().header.command_id.0, 1);
+        assert_eq!(queue.inspect(2).unwrap().header.command_id.0, 2);
+    }
+
+    #[test]
+    fn skip() {
+        let mut queue = SubmissionQueue::new(1024, 0);
+        let mut r = [0u8; 64];
+        queue.push(zerocopy::transmute!(r)).unwrap();
+        r[2] = 1;
+        queue.push(zerocopy::transmute!(r)).unwrap();
+        r[2] = 2;
+        queue.push(zerocopy::transmute!(r)).unwrap();
+
+        assert_eq!(queue.inspect(0).unwrap().header.command_id.0, 0);
+        assert_eq!(queue.inspect(1).unwrap().header.command_id.0, 1);
+        assert_eq!(queue.inspect(2).unwrap().header.command_id.0, 2);
+
+        assert_eq!(queue.skip_cmd(), 3);
+        assert_eq!(queue.skip_cmd(), 4);
+
+        assert_eq!(queue.pop().unwrap().1, 0);
+        assert_eq!(queue.pop().unwrap().1, 1);
+        assert_eq!(queue.pop().unwrap().1, 2);
+    }
+}
