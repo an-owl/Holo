@@ -4,14 +4,17 @@ use crate::nvm::command::{
 };
 use crate::nvm::controller::ControllerId;
 use bitflags::bitflags;
-use tracing::{error, instrument, trace};
+use tracing::{debug, error, instrument, trace};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
+#[derive(Debug)]
 pub(crate) struct FabricsCommand {
     pub(crate) opcode: FabricOpcode,
     pub(crate) cid: CommandId,
     pub(crate) data_transfer: TransferType,
     pub(crate) sgl: super::sgl::SglDescriptorRaw,
+
+    // bytes `40..`
     command_specific: [u8; 24],
 }
 
@@ -119,11 +122,34 @@ impl FabricsCommandEngine {
     ) -> FabricsCommandResult {
         match cmd.opcode {
             FabricOpcode::Connect => self.connect(cmd, cmd_data, port).await,
-            FabricOpcode::PropertySet => todo!(),
-            FabricOpcode::PropertyGet => todo!(),
+            FabricOpcode::PropertySet | FabricOpcode::PropertyGet => self.property(cmd),
             FabricOpcode::AuthenticationSend => todo!(),
             FabricOpcode::AuthenticationReceive => todo!(),
             FabricOpcode::Disconnect => todo!(),
+        }
+    }
+
+    /// Process a command like [Self::process_command] but only commands that can be handled
+    /// synchronously.
+    ///
+    /// If the command is
+    /// - [FabricOpcode::Connect]
+    /// - [FabricOpcode::AuthenticationSend]
+    /// - [FabricOpcode::AuthenticationReceive]
+    /// - [FabricOpcode::Disconnect]
+    ///
+    /// This fn will return `None` and [Self::process_command] must be used instead
+    pub(crate) fn process_cmd_sync(
+        &mut self,
+        cmd: FabricsCommand,
+        _cmd_data: Box<[u8]>,
+    ) -> Option<FabricsCommandResult> {
+        match cmd.opcode {
+            FabricOpcode::Connect
+            | FabricOpcode::AuthenticationSend
+            | FabricOpcode::AuthenticationReceive
+            | FabricOpcode::Disconnect => None,
+            FabricOpcode::PropertyGet | FabricOpcode::PropertySet => Some(self.property(cmd)),
         }
     }
 
@@ -177,6 +203,34 @@ impl FabricsCommandEngine {
             )),
         }
     }
+
+    /// Resolves a get/set property and returns the appropriate [FabricsCommandResult] variant.
+    ///
+    /// Note: that the return result size is ignored, because of the unnecessary added complexity.
+    #[instrument(level = "trace")]
+    fn property(&mut self, cmd: FabricsCommand) -> FabricsCommandResult {
+        match self.state {
+            FabricsCommandEngineState::NotConnected => {
+                return FabricsCommandResult::Complete(CompletionQueueEntry::new_no_head(
+                    cmd.cid,
+                    CompletionStatus::new_simple(super::NvmeGenericStatus::CommandSequenceError),
+                    0u64,
+                ));
+            }
+            FabricsCommandEngineState::Connected => {}
+        }
+
+        let offset = u32::from_le_bytes(cmd.command_specific[4..8].try_into().unwrap());
+        debug!("Field size requested {}", cmd.command_specific[0]);
+        match cmd.opcode {
+            FabricOpcode::PropertySet => {
+                let value = u64::from_le_bytes(cmd.command_specific[8..16].try_into().unwrap());
+                FabricsCommandResult::SetProperty(offset, value)
+            }
+            FabricOpcode::PropertyGet => FabricsCommandResult::GetProperty(offset),
+            _ => panic!("Called `property()` with unexpected opcode"),
+        }
+    }
 }
 
 pub(crate) enum FabricsCommandResult {
@@ -195,8 +249,12 @@ pub(crate) enum FabricsCommandResult {
     /// should be set to.
     Connect(ConnectCommandArgs, Box<ConnectData>, usize),
 
-    /// Indicates to the controller that it should
+    /// Contains a property offset that the controller must return.
+    ///
+    /// If the property is not present then the command shall return
+    /// [`super::NvmeGenericStatus::InvalidFieldInCommand`]\`(44)`
     GetProperty(u32),
+
     SetProperty(u32, u64),
 
     Complete(CompletionQueueEntry<NoHeadPtr>),

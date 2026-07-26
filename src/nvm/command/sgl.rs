@@ -3,7 +3,7 @@ use zerocopy::{FromBytes, Immutable, KnownLayout};
 const TCP_NON_CAPSULE_DATA: u8 = 0xA;
 
 #[repr(C)]
-#[derive(Debug, FromBytes, KnownLayout, Immutable)]
+#[derive(Debug, FromBytes, KnownLayout, Immutable, Copy, Clone)]
 pub(crate) struct SglDescriptorRaw {
     address: u64,
     length: u32,
@@ -11,7 +11,7 @@ pub(crate) struct SglDescriptorRaw {
     tag: DescriptorTag,
 }
 
-#[derive(Debug, FromBytes, KnownLayout, Immutable)]
+#[derive(Debug, FromBytes, KnownLayout, Immutable, Copy, Clone)]
 pub(crate) struct DescriptorTag(u8);
 bitfield::bitfield_bitrange!(struct DescriptorTag(u8));
 

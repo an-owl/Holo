@@ -9,7 +9,7 @@ pub(super) mod queue;
 pub(crate) mod sgl;
 
 #[repr(C)]
-#[derive(Debug, FromBytes, KnownLayout, Immutable)]
+#[derive(Debug, FromBytes, KnownLayout, Immutable, Clone)]
 pub struct SubmissionQueueEntry {
     pub(crate) header: SqeHeader,
     pub(crate) nsid: NamespaceId,
