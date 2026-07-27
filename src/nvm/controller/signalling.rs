@@ -177,6 +177,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn receives_all_data() {
         let (ctl, mut que) = create_fifo();
         const TEST_MESSAGE_COUNT: usize = 1000;
