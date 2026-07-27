@@ -675,12 +675,17 @@ impl PduReceiver {
         };
 
         let mut dump = [0u8; 128];
-        let pad_len = { header.data_offset as usize - (4 * hdgst as usize) };
+        let pad_len = if header.data_length() > 0 {
+            (header.header_len as usize + (hdgst as usize * 4)) - header.data_offset as usize
+        } else {
+            0
+        };
+
         trace!("Pading length {}", pad_len);
         let pad = &mut dump[..pad_len];
 
         // Determine the exact size of the data and allocate an exact sized Vec to store it.
-        let data_len = header.pdu_length as usize - header.data_offset as usize;
+        let data_len = header.data_length();
         trace!("Data length {data_len}");
         let mut data = Vec::with_capacity(data_len);
         // SAFETY: This is safe, the capacity is always set to `data_len`
@@ -693,12 +698,18 @@ impl PduReceiver {
             &mut []
         };
 
+        debug_assert_eq!(
+            header.pdu_length as usize,
+            dbg!(header_size + (hdgst as usize * 4) + pad_len + data_len + (hdgst as usize * 4)),
+            "Bad PDU geometry"
+        );
         let vector = &mut super::iovec![mut: header_tail, hdgst_buff, pad, &mut data, ddgst_buff];
+        let mut vs = vector.as_mut_slice();
 
-        while !vector.is_empty() {
+        while !vs.is_empty() {
             stream.readable().await?;
-            let len = stream.try_read_vectored(vector)?;
-            IoSliceMut::advance_slices(&mut &mut vector[..], len);
+            let len = stream.try_read_vectored(vs)?;
+            IoSliceMut::advance_slices(&mut vs, len);
             trace!("Read {len} bytes");
         }
         let ptr = this.as_mut_ptr();

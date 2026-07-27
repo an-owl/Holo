@@ -329,6 +329,33 @@ pub(crate) struct CommonHeader {
     pub(super) pdu_length: u32,
 }
 
+impl CommonHeader {
+    pub(crate) fn has_data(&self) -> bool {
+        match self.pdu_type {
+            PDUType::IcReq
+            | PDUType::IcResp
+            | PDUType::H2CTermReq
+            | PDUType::C2HTermReq
+            | PDUType::CapsuleResp
+            | PDUType::R2T => false,
+
+            PDUType::CapsuleCmd
+            | PDUType::H2CData
+            | PDUType::C2HData
+            | PDUType::KDReq
+            | PDUType::KDResp => true,
+        }
+    }
+
+    pub(crate) const fn data_length(&self) -> usize {
+        if self.data_offset < self.header_len {
+            return 0;
+        }
+
+        (self.pdu_length as usize).saturating_sub(self.data_offset as usize)
+    }
+}
+
 #[derive(Debug, Copy, Clone, Eq, PartialEq, TryFromBytes, KnownLayout, IntoBytes, Immutable)]
 #[repr(u8)]
 pub(crate) enum PDUType {
