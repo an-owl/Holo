@@ -2,7 +2,7 @@ use crate::fabric::{FabricManagement, Port, locate_fabrics_config};
 use crate::nvm::controller::{ConnectedQueue, Controller, ControllerId};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use tracing::{Level, debug, error, instrument, span, trace};
+use tracing::{Level, debug, error, info, instrument, span, trace};
 
 mod command;
 mod controller;
@@ -42,7 +42,7 @@ impl Subsystem {
                 if let std::task::Poll::Ready(state) = futures_util::poll!(i.connect()) {
                     match state {
                         Ok(port) => {
-                            tokio::spawn(self.clone().wait_for_connect_command(port));
+                            tokio::spawn(self.clone().run_queue(port));
                         }
                         Err(_) => {}
                     }
@@ -53,9 +53,11 @@ impl Subsystem {
     }
 
     #[instrument(skip_all)]
-    async fn wait_for_connect_command(self: Arc<Self>, port: Box<dyn Port>) {
+    async fn run_queue(self: Arc<Self>, port: Box<dyn Port>) {
         let unbound = controller::QueueWorker::new(port, self);
-        match unbound.connect().await {
+        let connect = unbound.connect().await;
+        info!("Queue connected");
+        match connect {
             ConnectedQueue::Admin(bound) => bound.run().await,
             ConnectedQueue::IoQueue(bound) => bound.run().await,
         }
@@ -270,7 +272,7 @@ mod tests {
                 fabric: vec![],
             };
             let sys = Arc::new(sys);
-            sys.wait_for_connect_command(Box::new(TestPort)).await;
+            sys.run_queue(Box::new(TestPort)).await;
         };
         rt.block_on(t);
     }
