@@ -580,19 +580,12 @@ impl<Q> QueueWorker<Q> {
         let Ok(cqe_raw) = cqe.as_bytes().try_into() else {
             unreachable!()
         };
-        match self
-            .port
+        self.port
             .send(Response::Capsule {
                 completion: cqe_raw,
                 data,
             })
-            .await
-        {
-            Ok(()) => {}
-            Err(e) => {
-                todo!()
-            }
-        }
+            .await;
     }
 }
 

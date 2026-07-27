@@ -35,7 +35,9 @@ pub trait Port: Send {
     fn receive(&mut self) -> BoxFuture<'_, anyhow::Result<Message>>;
 
     /// Send a message to the host.
-    fn send(&self, message: Response) -> BoxFuture<'_, anyhow::Result<()>>;
+    ///
+    /// Errors must be handled internally and signaled to the controller via [Port::receive]
+    fn send(&self, message: Response) -> BoxFuture<'_, ()>;
 
     /// Indicates to the port that it should get ready to receive out-of-capsule command data.
     ///

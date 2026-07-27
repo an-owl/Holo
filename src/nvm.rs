@@ -173,8 +173,8 @@ mod tests {
             .boxed()
         }
 
-        fn send(&self, _message: Response) -> BoxFuture<'_, anyhow::Result<()>> {
-            async { Ok(()) }.boxed()
+        fn send(&self, _message: Response) -> BoxFuture<'_, ()> {
+            async { () }.boxed()
         }
 
         fn receive_data(&mut self, _command: u16, _count: u64) -> anyhow::Result<()> {
@@ -242,14 +242,14 @@ mod tests {
             .boxed()
         }
 
-        fn send(&self, message: Response) -> BoxFuture<'_, anyhow::Result<()>> {
+        fn send(&self, message: Response) -> BoxFuture<'_, ()> {
             async {
                 self.r_queue.send(message).await.ok().unwrap();
             }
             .boxed()
         }
 
-        fn receive_data(&mut self, command: u16, count: u64) -> anyhow::Result<()> {
+        fn receive_data(&mut self, _: u16, _: u64) -> anyhow::Result<()> {
             Ok(())
         }
 

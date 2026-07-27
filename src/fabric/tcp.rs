@@ -544,7 +544,7 @@ impl Port for TcpPort {
         .boxed()
     }
 
-    fn send(&self, message: Response) -> BoxFuture<'_, anyhow::Result<()>> {
+    fn send(&self, message: Response) -> BoxFuture<'_, ()> {
         async {
             match message {
                 Response::Capsule { completion, data } => {
@@ -552,10 +552,15 @@ impl Port for TcpPort {
                         unreachable!()
                     };
                     let cid = u16::from_le_bytes(cid_arr);
-                    self.send_command_data(cid, false, data).await?;
+                    match self.send_command_data(cid, false, data).await {
+                        Ok(()) => {}
+                        Err(_) => todo!(),
+                    }
                     // If `send_command_data()` is called with `success == true` then send_cqe must not be called.
-                    self.send_cqe(completion).await?;
-                    Ok(())
+                    match self.send_cqe(completion).await {
+                        Ok(()) => {}
+                        Err(_) => todo!(),
+                    }
                 }
             }
         }
@@ -1179,8 +1184,7 @@ mod tests {
             completion: [0; _],
             data: Vec::from([Vec::from(b"Hello, world!").into_boxed_slice()]),
         })
-        .await
-        .unwrap();
+        .await;
 
         let mut buffer = vec![0; 61];
         host.read(&mut buffer).await.unwrap();
