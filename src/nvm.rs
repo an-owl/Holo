@@ -152,6 +152,7 @@ mod tests {
     use crate::nvm::{ControllerDynamic, Subsystem};
     use futures_util::FutureExt;
     use futures_util::future::BoxFuture;
+    use std::collections::VecDeque;
     use std::sync::Arc;
 
     pub struct TestPort;
@@ -171,7 +172,7 @@ mod tests {
         }
 
         fn send(&self, _message: Response) -> BoxFuture<'_, anyhow::Result<()>> {
-            todo!()
+            async { Ok(()) }.boxed()
         }
 
         fn receive_data(&mut self, _command: u16, _count: u64) -> anyhow::Result<()> {
@@ -180,6 +181,78 @@ mod tests {
 
         fn disconnect(self) -> BoxFuture<'static, anyhow::Result<()>> {
             unimplemented!()
+        }
+
+        fn port_info(&self) -> PortInformation {
+            unimplemented!()
+        }
+    }
+
+    pub struct MessageOnlyPort {
+        queue: tokio::sync::mpsc::Receiver<Message>,
+        r_queue: tokio::sync::mpsc::Sender<Response>,
+    }
+
+    pub struct HostSidePort {
+        tx: tokio::sync::mpsc::Sender<Message>,
+        rx: tokio::sync::mpsc::Receiver<Response>,
+    }
+
+    impl MessageOnlyPort {
+        pub fn new() -> (MessageOnlyPort, HostSidePort) {
+            let (message_tx, message_rx) = tokio::sync::mpsc::channel(128);
+            let (response_tx, response_rx) = tokio::sync::mpsc::channel(128);
+            (
+                MessageOnlyPort {
+                    queue: message_rx,
+                    r_queue: response_tx,
+                },
+                HostSidePort {
+                    tx: message_tx,
+                    rx: response_rx,
+                },
+            )
+        }
+    }
+
+    impl HostSidePort {
+        async fn send(&self, message: Message) {
+            self.tx
+                .send(message)
+                .await
+                .expect("Channel closed unexpectedly");
+        }
+
+        async fn receive(&mut self) -> Response {
+            self.rx.recv().await.expect("Channel closed unexpectedly")
+        }
+    }
+
+    impl crate::fabric::Port for MessageOnlyPort {
+        fn receive(&mut self) -> BoxFuture<'_, anyhow::Result<Message>> {
+            async move {
+                Ok(self
+                    .queue
+                    .recv()
+                    .await
+                    .ok_or(anyhow::format_err!("Port closed"))?)
+            }
+            .boxed()
+        }
+
+        fn send(&self, message: Response) -> BoxFuture<'_, anyhow::Result<()>> {
+            async {
+                self.r_queue.send(message).await.ok().unwrap();
+            }
+            .boxed()
+        }
+
+        fn receive_data(&mut self, command: u16, count: u64) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn disconnect(self) -> BoxFuture<'static, anyhow::Result<()>> {
+            async { Ok(()) }.boxed()
         }
 
         fn port_info(&self) -> PortInformation {
