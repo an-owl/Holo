@@ -132,7 +132,7 @@ pub struct TcpPort {
     maximum_r2t: std::sync::atomic::AtomicU32,
     data_alignment: std::sync::atomic::AtomicU8,
 
-    data: DataHopper,
+    data: tokio::sync::Mutex<DataHopper>,
 }
 
 impl TcpPort {
@@ -148,7 +148,7 @@ impl TcpPort {
 
             maximum_r2t: std::sync::atomic::AtomicU32::new(0),
             data_alignment: std::sync::atomic::AtomicU8::new(4u8),
-            data: DataHopper::new(),
+            data: tokio::sync::Mutex::new(DataHopper::new()),
         }
     }
 
@@ -215,17 +215,15 @@ impl TcpPort {
     ///
     /// Closes the connection on failure and returns an error.
     #[instrument(skip(self))]
-    async fn fabric_connect(&mut self) -> anyhow::Result<()> {
+    async fn fabric_connect(&self) -> anyhow::Result<()> {
         let mut ic_buffer = [0u8; pdu::IC_REQ_LEN];
 
-        match futures_util::poll!(pin!(self.stream.get_mut().readable())) {
-            Poll::Pending => futures_util::pending!(),
-            Poll::Ready(_) => {}
-        }
+        let _ = self.stream.lock().await.readable().await;
 
         match self
             .stream
-            .get_mut()
+            .lock()
+            .await
             .try_read_vectored(&mut [IoSliceMut::new(&mut ic_buffer)])
         {
             Ok(pdu::IC_REQ_LEN) => {
@@ -342,16 +340,17 @@ impl TcpPort {
 
     /// Requests data from the host,
     /// until either all outstanding data has been requested or the MAXT2T is reached.
-    async fn request_transfer(&mut self) -> anyhow::Result<()> {
-        while let Some(mut pdu) = self.try_request_transfer() {
+    async fn request_transfer(&self) -> anyhow::Result<()> {
+        while let Some(mut pdu) = self.try_request_transfer().await {
             self.send_pdu(&mut pdu, &[]).await?;
         }
         Ok(())
     }
 
-    fn try_request_transfer(&mut self) -> Option<ReadyToTransfer> {
-        if self.maximum_r2t.load(std::sync::atomic::Ordering::Relaxed) < self.data.outstanding_r2t {
-            self.data.request_data()
+    async fn try_request_transfer(&self) -> Option<ReadyToTransfer> {
+        let mut hopper = self.data.lock().await;
+        if self.maximum_r2t.load(std::sync::atomic::Ordering::Relaxed) < hopper.outstanding_r2t {
+            hopper.request_data()
         } else {
             None
         }
@@ -456,7 +455,7 @@ impl TcpPort {
 }
 
 impl Port for TcpPort {
-    fn receive(&mut self) -> BoxFuture<'_, anyhow::Result<Message>> {
+    fn receive(&self) -> BoxFuture<'_, anyhow::Result<Message>> {
         let span = span!(
             tracing::Level::TRACE,
             "TcpPort::receive",
@@ -469,7 +468,7 @@ impl Port for TcpPort {
 
             loop {
                 self.request_transfer().await?;
-                let mut pdu = PduReceiver::receive(self.stream.get_mut()).await?;
+                let mut pdu = PduReceiver::receive(&mut *self.stream.lock().await).await?;
                 let (hdgst, ddgst) = pdu.get_digest();
 
                 match (
@@ -513,7 +512,7 @@ impl Port for TcpPort {
                             command_data: core::mem::take(&mut pdu.data),
                         });
                     }
-                    Ok(Header::H2CData(_)) => match self.data.receive(&mut pdu) {
+                    Ok(Header::H2CData(_)) => match self.data.lock().await.receive(&mut pdu) {
                         Ok(Some(message)) => {
                             return Ok(message);
                         }
@@ -567,8 +566,14 @@ impl Port for TcpPort {
         .boxed()
     }
 
-    fn receive_data(&mut self, command: u16, count: u64) -> anyhow::Result<()> {
-        self.data.allocate(command, count as u32);
+    fn receive_data(&self, command: u16, count: u64) -> anyhow::Result<()> {
+        match self.data.try_lock() {
+            Ok(mut data) => data.allocate(command, count as u32),
+            Err(_) => {
+                warn!("Blocking on mutex");
+                self.data.blocking_lock().allocate(command, count as u32)
+            }
+        };
         Ok(())
     }
 
@@ -1092,7 +1097,7 @@ mod tests {
             data_digest_enable: false.into(),
             maximum_r2t: 1.into(),
             data_alignment: 4.into(),
-            data: DataHopper::new(),
+            data: tokio::sync::Mutex::new(DataHopper::new()),
         };
 
         (port, host)

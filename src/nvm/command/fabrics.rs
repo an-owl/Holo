@@ -118,7 +118,7 @@ impl FabricsCommandEngine {
         &mut self,
         cmd: FabricsCommand,
         cmd_data: Box<[u8]>,
-        port: &mut dyn Port,
+        port: &dyn Port,
     ) -> FabricsCommandResult {
         match cmd.opcode {
             FabricOpcode::Connect => self.connect(cmd, cmd_data, port).await,
@@ -157,7 +157,7 @@ impl FabricsCommandEngine {
         &mut self,
         cmd: FabricsCommand,
         mut cmd_data: Box<[u8]>,
-        _port: &mut dyn Port,
+        _port: &dyn Port,
     ) -> FabricsCommandResult {
         match self.state {
             FabricsCommandEngineState::NotConnected => {

@@ -160,7 +160,7 @@ mod tests {
     pub struct TestPort;
 
     impl crate::fabric::Port for TestPort {
-        fn receive(&mut self) -> BoxFuture<'_, anyhow::Result<Message>> {
+        fn receive(&self) -> BoxFuture<'_, anyhow::Result<Message>> {
             async {
                 // note: Captured from Wireshark
                 Ok(Message::Capsule {
@@ -177,7 +177,7 @@ mod tests {
             async { () }.boxed()
         }
 
-        fn receive_data(&mut self, _command: u16, _count: u64) -> anyhow::Result<()> {
+        fn receive_data(&self, _command: u16, _count: u64) -> anyhow::Result<()> {
             Ok(())
         }
 
@@ -191,7 +191,7 @@ mod tests {
     }
 
     pub struct MessageOnlyPort {
-        queue: tokio::sync::mpsc::Receiver<Message>,
+        queue: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Message>>,
         r_queue: tokio::sync::mpsc::Sender<Response>,
     }
 
@@ -206,7 +206,7 @@ mod tests {
             let (response_tx, response_rx) = tokio::sync::mpsc::channel(128);
             (
                 MessageOnlyPort {
-                    queue: message_rx,
+                    queue: tokio::sync::Mutex::new(message_rx),
                     r_queue: response_tx,
                 },
                 HostSidePort {
@@ -231,10 +231,12 @@ mod tests {
     }
 
     impl crate::fabric::Port for MessageOnlyPort {
-        fn receive(&mut self) -> BoxFuture<'_, anyhow::Result<Message>> {
+        fn receive(&self) -> BoxFuture<'_, anyhow::Result<Message>> {
             async move {
                 Ok(self
                     .queue
+                    .lock()
+                    .await
                     .recv()
                     .await
                     .ok_or(anyhow::format_err!("Port closed"))?)
@@ -249,7 +251,7 @@ mod tests {
             .boxed()
         }
 
-        fn receive_data(&mut self, _: u16, _: u64) -> anyhow::Result<()> {
+        fn receive_data(&self, _: u16, _: u64) -> anyhow::Result<()> {
             Ok(())
         }
 

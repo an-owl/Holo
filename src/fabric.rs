@@ -32,7 +32,7 @@ enum PortManagementError {
 
 pub trait Port: Send {
     /// Receive a message from the host.
-    fn receive(&mut self) -> BoxFuture<'_, anyhow::Result<Message>>;
+    fn receive(&self) -> BoxFuture<'_, anyhow::Result<Message>>;
 
     /// Send a message to the host.
     ///
@@ -42,7 +42,7 @@ pub trait Port: Send {
     /// Indicates to the port that it should get ready to receive out-of-capsule command data.
     ///
     /// This data shall be received via the [Self::receive] function.
-    fn receive_data(&mut self, command: u16, count: u64) -> anyhow::Result<()>;
+    fn receive_data(&self, command: u16, count: u64) -> anyhow::Result<()>;
     /// Disconnect the port.
     fn disconnect(self) -> BoxFuture<'static, anyhow::Result<()>>;
 
