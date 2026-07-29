@@ -175,7 +175,7 @@ pub(super) struct QueueWorker<Q> {
     /// Indicates the number of commands that this queue may start.
     /// The controller must allow queues to schedule a count of commands.
     available_commands: u16,
-    cmd_running: Vec<JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>>,
+    cmd_running: TaskManager,
 
     _phantom: PhantomData<Q>,
 }
@@ -189,7 +189,7 @@ impl QueueWorker<Unbound> {
             data: BTreeMap::new(),
             signal: signalling::ControllerFifo::unbound(),
             available_commands: 0,
-            cmd_running: vec![],
+            cmd_running: TaskManager::new(),
             _phantom: PhantomData,
         }
     }
@@ -236,7 +236,7 @@ impl QueueWorker<Unbound> {
                                                 data: self.data,
                                                 signal: ctl,
                                                 available_commands: 0,
-                                                cmd_running: Vec::new(),
+                                                cmd_running: self.cmd_running,
                                                 _phantom: PhantomData,
                                             };
                                             info!("Using controller {}", controller.id);
@@ -302,7 +302,7 @@ impl QueueWorker<Unbound> {
                                                 data: self.data,
                                                 signal: ctl,
                                                 available_commands: 0,
-                                                cmd_running: vec![],
+                                                cmd_running: self.cmd_running,
                                                 _phantom: PhantomData,
                                             };
 
@@ -469,7 +469,7 @@ impl<Q> QueueWorker<Q> {
         }
         if try_start {
             while let Some(j) = self.try_start_command() {
-                self.cmd_running.push(j)
+                self.cmd_running.push(j).await
             }
         }
     }
@@ -586,6 +586,48 @@ impl<Q> QueueWorker<Q> {
                 data,
             })
             .await;
+    }
+}
+
+struct TaskManager {
+    tasks: tokio::sync::Mutex<
+        FuturesUnordered<JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>>,
+    >,
+    dirty_wake: futures_util::task::AtomicWaker,
+}
+
+impl TaskManager {
+    fn new() -> Self {
+        Self {
+            tasks: tokio::sync::Mutex::new(FuturesUnordered::new()),
+            dirty_wake: futures_util::task::AtomicWaker::new(),
+        }
+    }
+
+    async fn push(&self, task: JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>) {
+        self.tasks.lock().await.push(task);
+        self.dirty_wake.wake();
+    }
+
+    async fn next(
+        &self,
+    ) -> Option<Result<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>), tokio::task::JoinError>>
+    {
+        let t = TaskManagerFuture(self);
+        t.await
+    }
+}
+
+struct TaskManagerFuture<'a>(&'a TaskManager);
+
+impl<'a> Future for TaskManagerFuture<'a> {
+    type Output =
+        Option<Result<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>), tokio::task::JoinError>>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut t = std::task::ready!(pin!(self.0.tasks.lock()).poll(cx));
+        self.0.dirty_wake.register(cx.waker());
+        t.poll_next_unpin(cx)
     }
 }
 
