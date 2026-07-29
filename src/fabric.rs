@@ -30,7 +30,7 @@ enum PortManagementError {
     Unknown(anyhow::Error),
 }
 
-pub trait Port: Send {
+pub trait Port: Send + Sync {
     /// Receive a message from the host.
     fn receive(&self) -> BoxFuture<'_, anyhow::Result<Message>>;
 
