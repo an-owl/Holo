@@ -154,7 +154,6 @@ mod tests {
     use crate::nvm::{ControllerDynamic, Subsystem};
     use futures_util::FutureExt;
     use futures_util::future::BoxFuture;
-    use std::collections::VecDeque;
     use std::sync::Arc;
 
     pub struct TestPort;
@@ -218,14 +217,15 @@ mod tests {
     }
 
     impl HostSidePort {
-        async fn send(&self, message: Message) {
+        pub async fn send(&self, message: Message) {
             self.tx
                 .send(message)
                 .await
                 .expect("Channel closed unexpectedly");
         }
 
-        async fn receive(&mut self) -> Response {
+        pub async fn receive(&mut self) -> Response {
+            assert!(!self.rx.is_closed());
             self.rx.recv().await.expect("Channel closed unexpectedly")
         }
     }
