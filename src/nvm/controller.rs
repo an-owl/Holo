@@ -9,9 +9,9 @@ use crate::nvm::command::{
 };
 use crate::nvm::controller::signalling::{ControllerMessage, QueueMessage};
 use futures_util::stream::FuturesUnordered;
-use futures_util::{FutureExt, Stream, StreamExt, poll};
-use std::collections::BTreeMap;
+use futures_util::{FutureExt, StreamExt, poll};
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Formatter;
 use std::marker::PhantomData;
 use std::num::NonZeroU16;
@@ -177,6 +177,7 @@ pub(super) struct QueueWorker<Q> {
     /// The controller must allow queues to schedule a count of commands.
     available_commands: atomic::AtomicU16,
     cmd_running: TaskManager,
+    outbound_manager: OutboundManager,
 
     _phantom: PhantomData<Q>,
 }
@@ -191,6 +192,7 @@ impl QueueWorker<Unbound> {
             signal: tokio::sync::Mutex::new(signalling::ControllerFifo::unbound()),
             available_commands: atomic::AtomicU16::new(0),
             cmd_running: TaskManager::new(),
+            outbound_manager: OutboundManager::new(),
             _phantom: PhantomData,
         }
     }
@@ -212,7 +214,7 @@ impl QueueWorker<Unbound> {
                     // Unwrap: This shouldn't ever have not one argument.
                     // todo: I should probably handle this properly
                     match fce
-                        .process_command(fab_cmd, data.pop().unwrap(), &mut *self.port)
+                        .process_command(fab_cmd, data.pop().unwrap(), &*self.port)
                         .await
                     {
                         FabricsCommandResult::Connect(args, data, _) => {
@@ -230,7 +232,7 @@ impl QueueWorker<Unbound> {
                                     match self.subsys.controllers.allocate_controller().await {
                                         Ok(controller) => {
                                             let (ctl, que) = signalling::create_fifo();
-                                            let mut this = QueueWorker::<Admin> {
+                                            let this = QueueWorker::<Admin> {
                                                 port: self.port,
                                                 subsys: self.subsys,
                                                 queue: self.queue,
@@ -238,6 +240,7 @@ impl QueueWorker<Unbound> {
                                                 signal: tokio::sync::Mutex::new(ctl),
                                                 available_commands: self.available_commands,
                                                 cmd_running: self.cmd_running,
+                                                outbound_manager: self.outbound_manager,
                                                 _phantom: PhantomData,
                                             };
                                             info!("Using controller {}", controller.id);
@@ -272,6 +275,7 @@ impl QueueWorker<Unbound> {
                                                 Vec::new(),
                                             )
                                             .await;
+                                            this.outbound_manager.run(&*this.port).await;
                                             return ConnectedQueue::Admin(this);
                                         }
                                         Err(err) => todo!(),
@@ -304,6 +308,7 @@ impl QueueWorker<Unbound> {
                                                 signal: tokio::sync::Mutex::new(ctl),
                                                 available_commands: self.available_commands,
                                                 cmd_running: self.cmd_running,
+                                                outbound_manager: OutboundManager::new(),
                                                 _phantom: PhantomData,
                                             };
 
@@ -320,6 +325,17 @@ impl QueueWorker<Unbound> {
                                                     todo!()
                                                 }
                                             }
+                                            this.send_cqe(
+                                                CompletionQueueEntry::new(
+                                                    cid,
+                                                    CompletionStatus::success(),
+                                                    ptr,
+                                                    0u64,
+                                                ),
+                                                Vec::new(),
+                                            )
+                                            .await;
+                                            this.outbound_manager.run(&*this.port).await;
                                             return ConnectedQueue::IoQueue(this);
                                         }
                                         Err(e) => todo!(),
@@ -372,6 +388,11 @@ impl<Q> QueueWorker<Q> {
                 _ = async {
                     loop {
                         self.cmd_running.next().await;
+                    }
+                }.fuse() => {}
+                _ = async {
+                    loop {
+                        self.outbound_manager.run(&*self.port).await
                     }
                 }.fuse() => {}
             }
@@ -592,19 +613,19 @@ impl<Q> QueueWorker<Q> {
         Some((ptr, sqe, data))
     }
 
-    async fn send_cqe(&mut self, cqe: CompletionQueueEntry<Complete>, data: Vec<Box<[u8]>>) {
+    async fn send_cqe(&self, cqe: CompletionQueueEntry<Complete>, data: Vec<Box<[u8]>>) {
         let out_len = data.iter().map(|d| d.len()).sum::<usize>();
         info!("Completing: {cqe:?} with {} bytes", out_len);
 
         let Ok(cqe_raw) = cqe.as_bytes().try_into() else {
             unreachable!()
         };
-        self.port
-            .send(Response::Capsule {
+        self.outbound_manager
+            .push(Response::Capsule {
                 completion: cqe_raw,
                 data,
             })
-            .await;
+            .await
     }
 }
 
@@ -637,6 +658,49 @@ impl TaskManager {
     }
 }
 
+struct OutboundManager {
+    futures: tokio::sync::Mutex<VecDeque<Response>>,
+    waker: futures_util::task::AtomicWaker,
+}
+
+impl OutboundManager {
+    fn new() -> Self {
+        Self {
+            futures: tokio::sync::Mutex::new(VecDeque::new()),
+            waker: futures_util::task::AtomicWaker::new(),
+        }
+    }
+
+    /// Submits a single completion to the port.
+    ///
+    /// This fn will return `false` when the queue is empty.
+    async fn run_one(&self, port: &dyn crate::fabric::Port) -> bool {
+        // todo: Ideally I'd like to eliminate the performance overhead of locking the mutex
+        match self.futures.lock().await.pop_front() {
+            Some(r) => {
+                trace!("Submitting completion");
+                port.send(r).await;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Submits all completions in the queue to the port.
+    async fn run(&self, port: &dyn crate::fabric::Port) {
+        while self.run_one(port).await {}
+    }
+
+    /// Pushes a single response to onto the queue.
+    /// This does not wait for the response to be sent.
+    ///
+    /// [Self::run] must be called in order to submit completions.
+    async fn push(&self, complete: Response) {
+        self.futures.lock().await.push_back(complete);
+        self.waker.wake();
+    }
+}
+
 struct TaskManagerFuture<'a>(&'a TaskManager);
 
 impl<'a> Future for TaskManagerFuture<'a> {
@@ -660,8 +724,9 @@ pub(super) enum ConnectedQueue {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::TestPort;
-    use crate::nvm::controller::QueueWorker;
+    use super::super::tests::{MessageOnlyPort, TestPort};
+    use super::*;
+    use crate::fabric::{Message, Response};
     use crate::nvm::{ControllerDynamic, Subsystem};
     use std::sync::Arc;
     use std::time::Duration;
@@ -678,6 +743,75 @@ mod tests {
         select! {
             _ = q.connect() => {}
             _ = tokio::time::sleep(Duration::from_secs(1)) => panic!("should've connected by now")
+        }
+    }
+
+    #[tokio::test]
+    async fn check_outbound_manager() {
+        let (port, mut host) = MessageOnlyPort::new();
+
+        let outbound = OutboundManager::new();
+
+        tokio::time::timeout(Duration::from_millis(50), async {
+            for i in 0..10 {
+                let mut c = [0; 16];
+                c[0] = i;
+                outbound
+                    .push(Response::Capsule {
+                        completion: c,
+                        data: vec![],
+                    })
+                    .await;
+            }
+        })
+        .await
+        .unwrap();
+
+        outbound.run(&port).await;
+
+        tokio::time::timeout(Duration::from_millis(50), async {
+            for i in 0..10 {
+                let Response::Capsule {
+                    completion: [t, ..],
+                    ..
+                } = host.receive().await;
+                assert_eq!(i, t);
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn outbound_manager_unordered() {
+        let (port, mut host) = MessageOnlyPort::new();
+        let outbound = Arc::new(OutboundManager::new());
+
+        let out_c = outbound.clone();
+        tokio::spawn(async move {
+            loop {
+                out_c.run(&port).await;
+            }
+        });
+
+        tokio::spawn(async move {
+            let start = std::time::Instant::now();
+            for i in 0..1000 {
+                println!("Receiving {i}");
+                let _ = host.receive().await;
+            }
+            let end = std::time::Instant::now();
+            println!("Done in {:?}", end - start);
+        });
+
+        for i in 0..1000 {
+            outbound
+                .push(Response::Capsule {
+                    completion: [0; 16],
+                    data: vec![],
+                })
+                .await;
+            println!("Sent {i}");
         }
     }
 }
