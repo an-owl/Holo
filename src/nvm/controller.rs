@@ -1,12 +1,13 @@
 use crate::NvmeQualifiedName;
 use crate::fabric::{FabricError, Message, Response};
 use crate::nvm::ControllerAlloc;
-use crate::nvm::command::fabrics::{FabricsCommand, FabricsCommandResult};
+use crate::nvm::command::fabrics::{FabricsCommand, FabricsCommandEngine, FabricsCommandResult};
 use crate::nvm::command::queue::SubmissionQueue;
 use crate::nvm::command::{
     CommandDataDirection, CommandId, Complete, CompletionQueueEntry, CompletionStatus,
     FabricsStatus, GeneralStatus, NvmeCommandStatus, NvmeGenericStatus, SubmissionQueueEntry,
 };
+use crate::nvm::controller::properties::ControllerProperties;
 use crate::nvm::controller::signalling::{ControllerMessage, QueueMessage};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt, poll};
@@ -14,10 +15,11 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Formatter;
 use std::marker::PhantomData;
+use std::mem::offset_of;
 use std::num::NonZeroU16;
 use std::pin::{Pin, pin};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, atomic};
+use std::sync::{Arc, Weak, atomic};
 use std::task::{Context, Poll};
 use tokio::task::JoinHandle;
 use tracing::{debug, error, info, instrument, trace, warn};
@@ -29,6 +31,7 @@ mod signalling;
 pub(super) struct Controller {
     id: ControllerId,
     arbiter_running: atomic::AtomicBool,
+    state: properties::ControllerState,
 
     inner: tokio::sync::RwLock<ControllerInner>,
 }
@@ -39,6 +42,7 @@ impl Controller {
             id: cid,
             arbiter_running: atomic::AtomicBool::new(false),
 
+            state: properties::ControllerState::new(),
             inner: tokio::sync::RwLock::new(ControllerInner {
                 subsys_nqn: NvmeQualifiedName::empty(),
                 host_nqn: NvmeQualifiedName::empty(),
@@ -53,6 +57,7 @@ impl Controller {
     /// This will manage internal controller work, one must be started for each controller.
     #[instrument(skip(self), fields(id = %self.id.0))]
     pub(super) async fn arbiter(self: Arc<Self>) {
+        self.state.ready.store(true, Ordering::Relaxed);
         debug!("Controller arbiter has nothing to do");
         match self.arbiter_running.compare_exchange(
             false,
@@ -129,6 +134,73 @@ impl Controller {
     }
 }
 
+impl properties::GetBasicProperties for Controller {
+    fn configuration(&self) -> u32 {
+        self.state.get_config().0
+    }
+
+    fn status(&self) -> u32 {
+        self.state.get_status().bits()
+    }
+
+    fn controller_ready_timeout(&self) -> u32 {
+        (1) | (1 << 16)
+    }
+}
+
+impl properties::SetBasicProperties for Controller {
+    fn set_configuration(self: Arc<Self>, flags: u32) -> Result<(), NvmeGenericStatus> {
+        let new_cc = properties::ControllerConfig(flags);
+        info!("Setting CC register to {new_cc:?}");
+
+        let enabled = self.state.enabled.load(Ordering::Relaxed);
+        info!("Debug CC.EN {enabled}");
+
+        self.state
+            .command_set_selected
+            .store(new_cc.get_command_set_selected(), Ordering::Relaxed);
+
+        if enabled {
+            self.state
+                .page_size
+                .store(new_cc.get_page_size(), Ordering::Relaxed);
+        }
+
+        self.state
+            .sq_ent_size
+            .store(new_cc.get_sq_entsize(), Ordering::Relaxed);
+        self.state
+            .cq_ent_size
+            .store(new_cc.get_cq_entsize(), Ordering::Relaxed);
+
+        if new_cc.is_enabled() && !self.state.enabled.load(Ordering::Relaxed) {
+            match self.state.enabled.compare_exchange(
+                false,
+                true,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    // todo: The controller should probably own its own join-handle
+                    // So it can be properly reset.
+                    tokio::spawn(self.arbiter());
+                }
+                Err(_) => {
+                    // Do nothing. Someone else has already started it.
+                    warn!("CC.EN was clear but now isnt? Who changed it? - ignoring");
+                }
+            }
+        };
+
+        Ok(())
+    }
+
+    fn set_status(self: Arc<Self>, status: u32) -> Result<(), NvmeGenericStatus> {
+        warn!("Attempted to write {status:#x} to CSTS, but CSTS is read-only: Ignoring");
+        Ok(())
+    }
+}
+
 struct ControllerInner {
     host_nqn: NvmeQualifiedName,
     subsys_nqn: NvmeQualifiedName,
@@ -170,6 +242,8 @@ impl ControllerId {
 pub(super) struct QueueWorker<Q> {
     port: Box<dyn crate::fabric::Port>,
     subsys: Arc<super::Subsystem>,
+    controller: Weak<dyn ControllerProperties>,
+    fabric_state: tokio::sync::Mutex<FabricsCommandEngine>,
     queue: tokio::sync::Mutex<SubmissionQueue>,
     data: tokio::sync::Mutex<BTreeMap<CommandId, Vec<Box<[u8]>>>>,
     signal: tokio::sync::Mutex<signalling::ControllerFifo>,
@@ -187,6 +261,8 @@ impl QueueWorker<Unbound> {
         Self {
             port,
             subsys,
+            controller: Weak::<Controller>::new(),
+            fabric_state: tokio::sync::Mutex::new(FabricsCommandEngine::default()),
             queue: tokio::sync::Mutex::new(SubmissionQueue::new(u16::MAX, 0)),
             data: tokio::sync::Mutex::new(BTreeMap::new()),
             signal: tokio::sync::Mutex::new(signalling::ControllerFifo::unbound()),
@@ -199,10 +275,9 @@ impl QueueWorker<Unbound> {
 
     #[instrument(skip(self))]
     pub(super) async fn connect(mut self) -> ConnectedQueue {
-        let mut fce = super::command::fabrics::FabricsCommandEngine::default();
         loop {
             match self.ingest().await {
-                Ok(true) => {
+                Ok(IngestState::TryStart) => {
                     let Some((ptr, cmd, mut data)) = self.pull().await else {
                         todo!()
                     };
@@ -211,12 +286,15 @@ impl QueueWorker<Unbound> {
                     };
 
                     let cid = fab_cmd.cid;
+
+                    let mut l = self.fabric_state.lock().await;
                     // Unwrap: This shouldn't ever have not one argument.
                     // todo: I should probably handle this properly
-                    match fce
+                    let res = l
                         .process_command(fab_cmd, data.pop().unwrap(), &*self.port)
-                        .await
-                    {
+                        .await;
+                    drop(l);
+                    match res {
                         FabricsCommandResult::Connect(args, data, _) => {
                             info!(
                                 queue = args.queue_id,
@@ -235,6 +313,11 @@ impl QueueWorker<Unbound> {
                                             let this = QueueWorker::<Admin> {
                                                 port: self.port,
                                                 subsys: self.subsys,
+                                                controller: Arc::downgrade(
+                                                    &(controller.clone()
+                                                        as Arc<dyn ControllerProperties>),
+                                                ),
+                                                fabric_state: self.fabric_state,
                                                 queue: self.queue,
                                                 data: self.data,
                                                 signal: tokio::sync::Mutex::new(ctl),
@@ -303,6 +386,11 @@ impl QueueWorker<Unbound> {
                                             let this = QueueWorker::<IoQueue> {
                                                 port: self.port,
                                                 subsys: self.subsys,
+                                                controller: Arc::downgrade(
+                                                    &(controller.clone()
+                                                        as Arc<dyn ControllerProperties>),
+                                                ),
+                                                fabric_state: self.fabric_state,
                                                 queue: self.queue,
                                                 data: self.data,
                                                 signal: tokio::sync::Mutex::new(ctl),
@@ -360,7 +448,11 @@ impl QueueWorker<Unbound> {
                         _ => todo!("Unexpected command"),
                     }
                 }
-                Ok(false) => continue,
+                Ok(IngestState::None) => continue,
+                Ok(IngestState::Immediate) => {
+                    // Note this will return an appropriate error to the host
+                    warn!("Processed immediate command on unbound queue")
+                }
                 Err(e) => {
                     todo!()
                 }
@@ -372,7 +464,7 @@ impl QueueWorker<Unbound> {
 // todo: These should probably all be `&self`
 impl<Q> QueueWorker<Q> {
     #[instrument(skip(self))] // todo: Add queue ID and, controller ID fields.
-    pub(super) async fn run(mut self) {
+    pub(super) async fn run(self) {
         loop {
             futures_util::select! {
                 _ = async {
@@ -435,7 +527,7 @@ impl<Q> QueueWorker<Q> {
     ///
     /// If an error condition is received then this will transform the condition into a
     /// [FabricError] to indicate thew action that must be taken.
-    async fn ingest(&self) -> Result<bool, FabricError> {
+    async fn ingest(&self) -> Result<IngestState, FabricError> {
         match self.port.receive().await {
             Ok(Message::Capsule {
                 command,
@@ -444,6 +536,25 @@ impl<Q> QueueWorker<Q> {
                 let Ok(sqe) = SubmissionQueueEntry::try_read_from_bytes(&command) else {
                     todo!()
                 };
+
+                if sqe.header.command_opcode
+                    == super::command::fabrics::FabricHeaderOpcode::Fabrics as u8
+                    && (sqe.nsid.0 as u8
+                        == super::command::fabrics::FabricOpcode::PropertyGet as u8)
+                    || (sqe.nsid.0 as u8
+                        == super::command::fabrics::FabricOpcode::PropertySet as u8)
+                    || (sqe.nsid.0 as u8 == super::command::fabrics::FabricOpcode::Disconnect as u8)
+                {
+                    let head = self.queue.lock().await.skip_cmd();
+                    // The command data isn't fetched here.
+                    // TCP is the only fabric that is supported currently and,
+                    // TCP fabrics commands always deliver data in capsule.
+                    // fixme for RDMA
+                    self.try_start_fabrics_command(sqe, command_data, head)
+                        .await;
+                    return Ok(IngestState::Immediate);
+                }
+
                 let None = self
                     .data
                     .lock()
@@ -452,6 +563,7 @@ impl<Q> QueueWorker<Q> {
                 else {
                     todo!()
                 };
+
                 // TODO: Check whether we need to fetch data
                 // Also maybe add a marker to indicate that the data is not ready
 
@@ -459,12 +571,13 @@ impl<Q> QueueWorker<Q> {
                     todo!("I'm not sure what error this is")
                 };
 
-                Ok(true)
+                Ok(IngestState::TryStart)
             }
             Ok(Message::CommandData { command_id, data }) => {
+                trace!("Got command data");
                 let cid = CommandId::new(command_id);
                 self.data.lock().await.insert(cid, data);
-                Ok(false)
+                Ok(IngestState::None)
             }
             Ok(Message::FabricError(e)) => {
                 error!("Got fabric error: {e:?}");
@@ -480,13 +593,14 @@ impl<Q> QueueWorker<Q> {
     /// Polls [Self::ingest]. If the command state is changed (i.e. new commands/data present)
     /// then this will try to start commands.
     ///
-    /// This fn will return immediately.
+    /// This fn can return `Some` when an immediate command is processed.
+    /// If this occurs the controller must send the response to the port.
     async fn manage_ingest(&self) {
         let rc = self.ingest().await;
         let try_start;
 
         match rc {
-            Ok(true) => {
+            Ok(IngestState::TryStart) => {
                 try_start = true;
                 // Command is added, so this has increased from `0` to `1`
                 if self.queue.lock().await.len() == 1 {
@@ -496,14 +610,18 @@ impl<Q> QueueWorker<Q> {
                     };
                 }
             }
-            Ok(false) => {
+            Ok(IngestState::None) => {
                 try_start = true;
                 warn!("Received non-command, but this is not handled.")
+            }
+            Ok(IngestState::Immediate) => {
+                try_start = false;
             }
             Err(e) => {
                 todo!()
             }
         }
+        debug!("Attempting to start commands");
         if try_start {
             while let Some(j) = self.try_start_command().await {
                 self.cmd_running.push(j).await
@@ -539,7 +657,7 @@ impl<Q> QueueWorker<Q> {
                 };
 
                 trace!("sq_ptr: {sqh:#x}");
-                let rc = self.try_start_command_inner(sqh, command, data);
+                let rc = self.try_start_command_inner(sqh, command, data).await;
                 if rc.is_some() {
                     self.available_commands.fetch_sub(1, Ordering::Release);
                 };
@@ -568,18 +686,12 @@ impl<Q> QueueWorker<Q> {
     ///  * Command execution is currently blocked.
     ///  * `cmd` is a fabrics command.
     #[instrument(skip(self))]
-    fn try_start_command_inner(
+    async fn try_start_command_inner(
         &self,
         head: u16,
         cmd: SubmissionQueueEntry,
         data: Vec<Box<[u8]>>,
     ) -> Option<JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>> {
-        if cmd.header.command_opcode
-            == crate::nvm::command::fabrics::FabricHeaderOpcode::Fabrics as u8
-        {
-            return None;
-        }
-
         if (CommandDataDirection::from_u8(cmd.header.command_opcode) != CommandDataDirection::None)
             || data.len() > 0
         {
@@ -599,6 +711,117 @@ impl<Q> QueueWorker<Q> {
                 Vec::new(),
             )
         }))
+    }
+
+    /// Attempts to run the fabrics command.
+    ///
+    /// Note: On error, this will fail silently and pass the error directly to the host.
+    #[instrument(skip(self, data), name = "do_fabrics_command")]
+    async fn try_start_fabrics_command(
+        &self,
+        cmd: SubmissionQueueEntry,
+        data: Box<[u8]>,
+        head: u16,
+    ) {
+        let Some(cmd) = FabricsCommand::from_command(cmd) else {
+            error!("Invalid fabrics command");
+            todo!("Invalid field")
+        };
+
+        self.do_fabrics_command(cmd, data, head).await;
+    }
+
+    async fn do_fabrics_command(&self, cmd: FabricsCommand, data: Box<[u8]>, head: u16) {
+        let cid = cmd.cid;
+        let rc = self
+            .fabric_state
+            .lock()
+            .await
+            .process_command(cmd, data, &*self.port)
+            .await;
+        match rc {
+            FabricsCommandResult::Connect(_, _, _) => unreachable!(),
+            FabricsCommandResult::GetProperty(offset) => {
+                let Some(ctl) = self.controller.upgrade() else {
+                    panic!("Controller is gone?")
+                };
+                match ctl.get_property(offset) {
+                    Ok(v) => {
+                        let c =
+                            CompletionQueueEntry::new(cid, CompletionStatus::success(), head, v);
+                        self.send_cqe(c, vec![]).await;
+                    }
+                    Err(NvmeGenericStatus::InvalidFieldInCommand) => {
+                        CompletionQueueEntry::new(cid, CompletionStatus::success(), head, 0);
+                        self.send_cqe(
+                            CompletionQueueEntry::new(
+                                cid,
+                                CompletionStatus::new_simple(
+                                    NvmeGenericStatus::InvalidFieldInCommand,
+                                ),
+                                head,
+                                offset_of!(SubmissionQueueEntry, dword_10) as u64,
+                            ),
+                            vec![],
+                        )
+                        .await;
+                    }
+                    Err(e) => {
+                        self.send_cqe(
+                            CompletionQueueEntry::new(
+                                cid,
+                                CompletionStatus::new_simple(e),
+                                head,
+                                0,
+                            ),
+                            vec![],
+                        )
+                        .await;
+                    }
+                }
+            }
+            FabricsCommandResult::SetProperty(offset, value) => {
+                let Some(ctl) = self.controller.upgrade() else {
+                    panic!("Controller is gone?")
+                };
+
+                match ctl.set_property(offset, value) {
+                    Ok(()) => {
+                        let c =
+                            CompletionQueueEntry::new(cid, CompletionStatus::success(), head, 0);
+                        self.send_cqe(c, vec![]).await;
+                    }
+                    Err(NvmeGenericStatus::InvalidFieldInCommand) => {
+                        CompletionQueueEntry::new(cid, CompletionStatus::success(), head, 0);
+                        self.send_cqe(
+                            CompletionQueueEntry::new(
+                                cid,
+                                CompletionStatus::new_simple(
+                                    NvmeGenericStatus::InvalidFieldInCommand,
+                                ),
+                                head,
+                                offset_of!(SubmissionQueueEntry, dword_10) as u64,
+                            ),
+                            vec![],
+                        )
+                        .await;
+                    }
+                    Err(e) => {
+                        self.send_cqe(
+                            CompletionQueueEntry::new(
+                                cid,
+                                CompletionStatus::new_simple(e),
+                                head,
+                                0,
+                            ),
+                            vec![],
+                        )
+                        .await;
+                    }
+                }
+            }
+            FabricsCommandResult::Complete(_) => {}
+        }
     }
 
     /// Fetches a submission queue entry from the queue that is ready for execution.
@@ -714,6 +937,20 @@ impl<'a> Future for TaskManagerFuture<'a> {
     }
 }
 
+enum IngestState {
+    /// No change to state.
+    /// Do nothing.
+    None,
+
+    /// A command may be ready to start.
+    /// Check the queue for commands to start.
+    TryStart,
+
+    /// An immediate command has been processed,
+    /// and the result has been submitted to the completion queue.
+    Immediate,
+}
+
 pub enum Unbound {}
 pub enum Admin {}
 pub enum IoQueue {}
@@ -726,11 +963,14 @@ pub(super) enum ConnectedQueue {
 mod tests {
     use super::super::tests::{MessageOnlyPort, TestPort};
     use super::*;
-    use crate::fabric::{Message, Response};
+    use crate::fabric::{Message, Port, Response};
     use crate::nvm::{ControllerDynamic, Subsystem};
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::select;
+    use tokio::time::timeout;
+    use tracing_subscriber::fmt::time;
+    use tracing_subscriber::util::SubscriberInitExt;
 
     #[tokio::test]
     async fn ctl_connect() {
@@ -813,5 +1053,118 @@ mod tests {
                 .await;
             println!("Sent {i}");
         }
+    }
+
+    #[tokio::test]
+    async fn ctl_get_properties() {
+        let sys = Arc::new(Subsystem {
+            controllers: ControllerDynamic::new(),
+            fabric: vec![],
+        });
+
+        let (port, mut host) = MessageOnlyPort::new();
+        let q = QueueWorker::new(Box::new(port), sys.clone());
+
+        host.send(Message::Capsule {
+            command: *include_bytes!("../../tests/packets/connect-args"),
+            command_data: Box::new(*include_bytes!("../../tests/packets/connect-data-ctl-ffff")),
+        })
+        .await;
+
+        let ConnectedQueue::Admin(q) = q.connect().await else {
+            panic!()
+        };
+        let rt = tokio::spawn(q.run());
+        let connect_resp = timeout(Duration::from_millis(50), host.receive())
+            .await
+            .unwrap();
+
+        let Response::Capsule { completion, .. } = connect_resp;
+        assert_eq!(
+            u16::from_le_bytes((&completion[2..4]).try_into().unwrap()),
+            0
+        );
+
+        host.send(Message::Capsule {
+            command: *include_bytes!("../../tests/packets/get-property-cap"),
+            command_data: Box::from([]),
+        })
+        .await;
+
+        let Response::Capsule { completion, .. } =
+            timeout(Duration::from_millis(50), host.receive())
+                .await
+                .unwrap();
+
+        let properties = u64::from_le_bytes(completion[0..8].try_into().unwrap());
+        assert_eq!(0x8000820ff010000, properties);
+
+        let Response::Capsule { completion, .. } = connect_resp;
+        assert_eq!(
+            u16::from_le_bytes((&completion[14..16]).try_into().unwrap()),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn handle_multiple_commands() {
+        let sys = Arc::new(Subsystem {
+            controllers: ControllerDynamic::new(),
+            fabric: vec![],
+        });
+
+        let (port, mut host) = MessageOnlyPort::new();
+
+        host.send(Message::Capsule {
+            command: *include_bytes!("../../tests/packets/connect-args"),
+            command_data: Box::from(*include_bytes!("../../tests/packets/connect-data-ctl-ffff")),
+        })
+        .await;
+
+        let q = QueueWorker::new(Box::new(port), sys.clone());
+        let ConnectedQueue::Admin(q) = q.connect().await else {
+            panic!()
+        };
+
+        let Response::Capsule { completion, .. } =
+            timeout(Duration::from_millis(50), host.receive())
+                .await
+                .unwrap();
+        assert_eq!(
+            u16::from_le_bytes(completion[14..16].try_into().unwrap()),
+            0
+        );
+
+        let task = tokio::spawn(q.run());
+
+        host.send(Message::Capsule {
+            command: *include_bytes!("../../tests/packets/get-property-cap"),
+            command_data: Box::from([]),
+        })
+        .await;
+        host.send(Message::Capsule {
+            command: *include_bytes!("../../tests/packets/get-property-cap"),
+            command_data: Box::from([]),
+        })
+        .await;
+
+        assert!(!task.is_finished());
+        let Response::Capsule { completion, .. } =
+            timeout(Duration::from_millis(50), host.receive())
+                .await
+                .unwrap();
+        assert_eq!(
+            u16::from_le_bytes(completion[14..16].try_into().unwrap()),
+            0
+        );
+
+        let Response::Capsule { completion, .. } =
+            timeout(Duration::from_millis(50), host.receive())
+                .await
+                .unwrap();
+        assert_eq!(
+            u16::from_le_bytes(completion[14..16].try_into().unwrap()),
+            0
+        );
     }
 }
