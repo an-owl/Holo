@@ -716,7 +716,7 @@ impl<Q> QueueWorker<Q> {
     /// Attempts to run the fabrics command.
     ///
     /// Note: On error, this will fail silently and pass the error directly to the host.
-    #[instrument(skip(self, data), name = "do_fabrics_command")]
+    #[instrument(skip_all, name = "do_fabrics_command")]
     async fn try_start_fabrics_command(
         &self,
         cmd: SubmissionQueueEntry,

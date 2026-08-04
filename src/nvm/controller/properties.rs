@@ -78,9 +78,9 @@ impl<T: SetBasicProperties + GetBasicProperties + Sync + Send> ControllerPropert
         }
     }
 
-    #[instrument(level = Level::DEBUG, skip(self))]
+    #[instrument(level = Level::DEBUG, skip_all)]
     fn set_property(self: Arc<Self>, property: u32, value: u64) -> Result<(), NvmeGenericStatus> {
-        debug!("Setting property");
+        debug!("Setting property {property:#x} to {value:#x}");
         match property {
             NVME_REG_CC => self.set_configuration(value as u32),
             NVME_REG_CSTS => self.set_status(value as u32),

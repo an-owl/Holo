@@ -4,7 +4,7 @@ use crate::nvm::command::{
 };
 use crate::nvm::controller::ControllerId;
 use bitflags::bitflags;
-use tracing::{debug, error, instrument, trace};
+use tracing::{debug, error, info, instrument, trace};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
 #[derive(Debug)]
@@ -207,7 +207,7 @@ impl FabricsCommandEngine {
     /// Resolves a get/set property and returns the appropriate [FabricsCommandResult] variant.
     ///
     /// Note: that the return result size is ignored, because of the unnecessary added complexity.
-    #[instrument(level = "trace")]
+    #[instrument(skip_all, level = "trace")]
     fn property(&mut self, cmd: FabricsCommand) -> FabricsCommandResult {
         match self.state {
             FabricsCommandEngineState::NotConnected => {
@@ -224,10 +224,24 @@ impl FabricsCommandEngine {
         debug!("Field size requested {}", cmd.command_specific[0]);
         match cmd.opcode {
             FabricOpcode::PropertySet => {
+                info!(
+                    "Setting property: {:?} @{:#x} to {:#x}",
+                    cmd.opcode,
+                    u32::from_le_bytes(cmd.command_specific[4..8].try_into().unwrap()),
+                    u64::from_le_bytes(cmd.command_specific[8..16].try_into().unwrap())
+                );
+
                 let value = u64::from_le_bytes(cmd.command_specific[8..16].try_into().unwrap());
                 FabricsCommandResult::SetProperty(offset, value)
             }
-            FabricOpcode::PropertyGet => FabricsCommandResult::GetProperty(offset),
+            FabricOpcode::PropertyGet => {
+                info!(
+                    "Getting property: {:?} @{:#x}",
+                    cmd.opcode,
+                    u32::from_le_bytes(cmd.command_specific[4..8].try_into().unwrap())
+                );
+                FabricsCommandResult::GetProperty(offset)
+            }
             _ => panic!("Called `property()` with unexpected opcode"),
         }
     }
