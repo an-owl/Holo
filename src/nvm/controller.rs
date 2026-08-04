@@ -1167,4 +1167,65 @@ mod tests {
             0
         );
     }
+
+    #[tokio::test]
+    async fn controller_ready() {
+        let sys = Arc::new(Subsystem {
+            controllers: ControllerDynamic::new(),
+            fabric: vec![],
+        });
+
+        let (port, mut host) = MessageOnlyPort::new();
+
+        host.send(Message::Capsule {
+            command: *include_bytes!("../../tests/packets/connect-args"),
+            command_data: Box::from(*include_bytes!("../../tests/packets/connect-data-ctl-ffff")),
+        })
+        .await;
+
+        let q = QueueWorker::new(Box::new(port), sys.clone());
+        let ConnectedQueue::Admin(q) = q.connect().await else {
+            panic!()
+        };
+
+        let rc = tokio::spawn(q.run());
+
+        let Response::Capsule { completion, .. } =
+            timeout(Duration::from_millis(50), host.receive())
+                .await
+                .unwrap();
+        assert_eq!(
+            u16::from_le_bytes(completion[14..16].try_into().unwrap()),
+            0
+        );
+
+        host.send(Message::Capsule {
+            command: *include_bytes!("../../tests/packets/property-set-cc-en"),
+            command_data: Box::from([]),
+        })
+        .await;
+
+        let Response::Capsule { completion, .. } =
+            timeout(Duration::from_millis(50), host.receive())
+                .await
+                .unwrap();
+        assert_eq!(completion[14..16], [0, 0]);
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        host.send(Message::Capsule {
+            command: *include_bytes!("../../tests/packets/get-property-csts"),
+            command_data: Box::from([]),
+        })
+        .await;
+
+        let Response::Capsule { completion, .. } =
+            timeout(Duration::from_millis(50), host.receive())
+                .await
+                .unwrap();
+        assert_eq!(
+            u64::from_le_bytes(completion[0..8].try_into().unwrap()) & 1,
+            1
+        );
+    }
 }
