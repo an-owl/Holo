@@ -276,187 +276,195 @@ impl QueueWorker<Unbound> {
     #[instrument(skip(self))]
     pub(super) async fn connect(mut self) -> ConnectedQueue {
         loop {
-            match self.ingest().await {
-                Ok(IngestState::TryStart) => {
-                    let Some((ptr, cmd, mut data)) = self.pull().await else {
-                        todo!()
-                    };
-                    let Some(fab_cmd) = FabricsCommand::from_command(cmd) else {
-                        todo!()
-                    };
+            self.ingest_connect().await;
 
-                    let cid = fab_cmd.cid;
+            let Some((ptr, cmd, mut data)) = self.pull().await else {
+                todo!()
+            };
+            let Some(fab_cmd) = FabricsCommand::from_command(cmd) else {
+                todo!()
+            };
 
-                    let mut l = self.fabric_state.lock().await;
-                    // Unwrap: This shouldn't ever have not one argument.
-                    // todo: I should probably handle this properly
-                    let res = l
-                        .process_command(fab_cmd, data.pop().unwrap(), &*self.port)
-                        .await;
-                    drop(l);
-                    match res {
-                        FabricsCommandResult::Connect(args, data, _) => {
-                            info!(
-                                queue = args.queue_id,
-                                len = args.sq_size,
-                                controller = ?data.controller_id,
-                                "Connecting",
-                            );
-                            match (
-                                data.controller_id == ControllerId::DYN_ALLOC_CTL,
-                                args.queue_id == 0,
-                            ) {
-                                (true, true) => {
-                                    match self.subsys.controllers.allocate_controller().await {
-                                        Ok(controller) => {
-                                            let (ctl, que) = signalling::create_fifo();
-                                            let this = QueueWorker::<Admin> {
-                                                port: self.port,
-                                                subsys: self.subsys,
-                                                controller: Arc::downgrade(
-                                                    &(controller.clone()
-                                                        as Arc<dyn ControllerProperties>),
-                                                ),
-                                                fabric_state: self.fabric_state,
-                                                queue: self.queue,
-                                                data: self.data,
-                                                signal: tokio::sync::Mutex::new(ctl),
-                                                available_commands: self.available_commands,
-                                                cmd_running: self.cmd_running,
-                                                outbound_manager: self.outbound_manager,
-                                                _phantom: PhantomData,
-                                            };
-                                            info!("Using controller {}", controller.id);
-                                            let Some(subsys_nqn) =
-                                                NvmeQualifiedName::new(&data.subsys_nqn)
-                                            else {
-                                                todo!("ConnectInvalidParamaters")
-                                            };
-                                            let Some(host_nqn) =
-                                                NvmeQualifiedName::new(&data.host_nqn)
-                                            else {
-                                                todo!("ConnectInvalidParamaters")
-                                            };
-                                            let host_id = u128::from_le_bytes(data.host_id);
-                                            debug!("Host: {host_nqn}:{host_id:?}");
-                                            debug!("Subsys: {subsys_nqn}");
-                                            let Ok(()) = controller
-                                                .configure_admin_queue(
-                                                    host_nqn, host_id, subsys_nqn, que,
-                                                )
-                                                .await
-                                            else {
-                                                todo!("InvalidQueueId")
-                                            };
-                                            this.send_cqe(
-                                                CompletionQueueEntry::new(
-                                                    cid,
-                                                    CompletionStatus::success(),
-                                                    ptr,
-                                                    0u64,
-                                                ),
-                                                Vec::new(),
-                                            )
-                                            .await;
-                                            this.outbound_manager.run(&*this.port).await;
-                                            return ConnectedQueue::Admin(this);
-                                        }
-                                        Err(err) => todo!(),
-                                    }
-                                }
-                                (false, false) => {
-                                    match self
-                                        .subsys
-                                        .controllers
-                                        .get_controller_id(data.controller_id)
-                                        .await
-                                    {
-                                        Ok(controller) => {
-                                            let Some(host) = NvmeQualifiedName::new(&data.host_nqn)
-                                            else {
-                                                todo!()
-                                            };
-                                            let hid = u128::from_le_bytes(data.host_id);
-                                            let Some(subsys) =
-                                                NvmeQualifiedName::new(&data.subsys_nqn)
-                                            else {
-                                                todo!()
-                                            };
-                                            let (ctl, que) = signalling::create_fifo();
-                                            let this = QueueWorker::<IoQueue> {
-                                                port: self.port,
-                                                subsys: self.subsys,
-                                                controller: Arc::downgrade(
-                                                    &(controller.clone()
-                                                        as Arc<dyn ControllerProperties>),
-                                                ),
-                                                fabric_state: self.fabric_state,
-                                                queue: self.queue,
-                                                data: self.data,
-                                                signal: tokio::sync::Mutex::new(ctl),
-                                                available_commands: self.available_commands,
-                                                cmd_running: self.cmd_running,
-                                                outbound_manager: OutboundManager::new(),
-                                                _phantom: PhantomData,
-                                            };
+            let cid = fab_cmd.cid;
+
+            let mut l = self.fabric_state.lock().await;
+            // Unwrap: This shouldn't ever have not one argument.
+            // todo: I should probably handle this properly
+            let res = l
+                .process_command(fab_cmd, data.pop().unwrap(), &*self.port)
+                .await;
+            drop(l);
+            match res {
+                FabricsCommandResult::Connect(args, data, _) => {
+                    info!(
+                        queue = args.queue_id,
+                        len = args.sq_size,
+                        controller = ?data.controller_id,
+                        "Connecting",
+                    );
+                    match (
+                        data.controller_id == ControllerId::DYN_ALLOC_CTL,
+                        args.queue_id == 0,
+                    ) {
+                        (true, true) => match self.subsys.controllers.allocate_controller().await {
+                            Ok(controller) => {
+                                let (ctl, que) = signalling::create_fifo();
+                                let this = QueueWorker::<Admin> {
+                                    port: self.port,
+                                    subsys: self.subsys,
+                                    controller: Arc::downgrade(
+                                        &(controller.clone() as Arc<dyn ControllerProperties>),
+                                    ),
+                                    fabric_state: self.fabric_state,
+                                    queue: self.queue,
+                                    data: self.data,
+                                    signal: tokio::sync::Mutex::new(ctl),
+                                    available_commands: self.available_commands,
+                                    cmd_running: self.cmd_running,
+                                    outbound_manager: self.outbound_manager,
+                                    _phantom: PhantomData,
+                                };
+                                info!("Using controller {}", controller.id);
+                                let Some(subsys_nqn) = NvmeQualifiedName::new(&data.subsys_nqn)
+                                else {
+                                    todo!("ConnectInvalidParamaters")
+                                };
+                                let Some(host_nqn) = NvmeQualifiedName::new(&data.host_nqn) else {
+                                    todo!("ConnectInvalidParamaters")
+                                };
+                                let host_id = u128::from_le_bytes(data.host_id);
+                                debug!("Host: {host_nqn}:{host_id:?}");
+                                debug!("Subsys: {subsys_nqn}");
+                                let Ok(()) = controller
+                                    .configure_admin_queue(host_nqn, host_id, subsys_nqn, que)
+                                    .await
+                                else {
+                                    todo!("InvalidQueueId")
+                                };
+                                this.send_cqe(
+                                    CompletionQueueEntry::new(
+                                        cid,
+                                        CompletionStatus::success(),
+                                        ptr,
+                                        0u64,
+                                    ),
+                                    Vec::new(),
+                                )
+                                .await;
+                                this.outbound_manager.run(&*this.port).await;
+                                return ConnectedQueue::Admin(this);
+                            }
+                            Err(err) => todo!(),
+                        },
+                        (false, false) => {
+                            match self
+                                .subsys
+                                .controllers
+                                .get_controller_id(data.controller_id)
+                                .await
+                            {
+                                Ok(controller) => {
+                                    let Some(host) = NvmeQualifiedName::new(&data.host_nqn) else {
+                                        todo!()
+                                    };
+                                    let hid = u128::from_le_bytes(data.host_id);
+                                    let Some(subsys) = NvmeQualifiedName::new(&data.subsys_nqn)
+                                    else {
+                                        todo!()
+                                    };
+                                    let (ctl, que) = signalling::create_fifo();
+                                    let this = QueueWorker::<IoQueue> {
+                                        port: self.port,
+                                        subsys: self.subsys,
+                                        controller: Arc::downgrade(
+                                            &(controller.clone() as Arc<dyn ControllerProperties>),
+                                        ),
+                                        fabric_state: self.fabric_state,
+                                        queue: self.queue,
+                                        data: self.data,
+                                        signal: tokio::sync::Mutex::new(ctl),
+                                        available_commands: self.available_commands,
+                                        cmd_running: self.cmd_running,
+                                        outbound_manager: OutboundManager::new(),
+                                        _phantom: PhantomData,
+                                    };
 
                                             let Some(t) = NonZeroU16::new(args.queue_id) else {
                                                 todo!()
                                             };
 
-                                            match controller
-                                                .bind_io(host, hid, subsys, t, que)
-                                                .await
-                                            {
-                                                Ok(()) => {}
-                                                Err(err) => {
-                                                    todo!()
-                                                }
-                                            }
-                                            this.send_cqe(
-                                                CompletionQueueEntry::new(
-                                                    cid,
-                                                    CompletionStatus::success(),
-                                                    ptr,
-                                                    0u64,
-                                                ),
-                                                Vec::new(),
-                                            )
-                                            .await;
-                                            this.outbound_manager.run(&*this.port).await;
-                                            return ConnectedQueue::IoQueue(this);
+                                    match controller.bind_io(host, hid, subsys, t, que).await {
+                                        Ok(()) => {}
+                                        Err(err) => {
+                                            todo!()
                                         }
-                                        Err(e) => todo!(),
                                     }
+                                    this.send_cqe(
+                                        CompletionQueueEntry::new(
+                                            cid,
+                                            CompletionStatus::success(),
+                                            ptr,
+                                            0u64,
+                                        ),
+                                        Vec::new(),
+                                    )
+                                    .await;
+                                    this.outbound_manager.run(&*this.port).await;
+                                    return ConnectedQueue::IoQueue(this);
                                 }
-                                (false, true) => {
-                                    error!(
-                                        "Host attempted to connect to admin queue but did not request {:?}",
-                                        ControllerId::DYN_ALLOC_CTL
-                                    );
-                                    todo!()
-                                }
-                                (true, false) => {
-                                    error!(
-                                        "Host attempted to allocate new controller but requested IO queue"
-                                    );
-                                    todo!()
-                                }
+                                Err(e) => todo!(),
                             }
                         }
-                        FabricsCommandResult::Complete(_) => {}
-                        _ => todo!("Unexpected command"),
+                        (false, true) => {
+                            error!(
+                                "Host attempted to connect to admin queue but did not request {:?}",
+                                ControllerId::DYN_ALLOC_CTL
+                            );
+                            todo!()
+                        }
+                        (true, false) => {
+                            error!(
+                                "Host attempted to allocate new controller but requested IO queue"
+                            );
+                            todo!()
+                        }
                     }
                 }
-                Ok(IngestState::None) => continue,
-                Ok(IngestState::Immediate) => {
-                    // Note this will return an appropriate error to the host
-                    warn!("Processed immediate command on unbound queue")
-                }
-                Err(e) => {
-                    todo!()
-                }
+                FabricsCommandResult::Complete(_) => {}
+                _ => todo!("Unexpected command"),
             }
+        }
+    }
+
+    /// Ingests a single capsule, expecting that the capsule describes a connect command.
+    /// This will always return the SQE and associated data.
+    async fn ingest_connect(&self) {
+        match self.port.receive().await {
+            Ok(Message::Capsule {
+                command,
+                command_data,
+            }) => {
+                let Ok(sqe) = SubmissionQueueEntry::try_read_from_bytes(&command) else {
+                    todo!()
+                };
+                // Unwrap: The queue should only contain **this** SQE
+                if command_data.is_empty() {
+                    self.data.lock().await.insert(sqe.header.command_id, vec![]);
+                } else {
+                    self.data
+                        .lock()
+                        .await
+                        .insert(sqe.header.command_id, vec![command_data]);
+                }
+
+                self.queue.lock().await.push(sqe).unwrap();
+            }
+
+            Ok(_) => {
+                error!("Unexpected message");
+                todo!()
+            }
+            Err(_) => todo!(),
         }
     }
 }
