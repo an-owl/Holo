@@ -537,14 +537,7 @@ impl<Q> QueueWorker<Q> {
                     todo!()
                 };
 
-                if sqe.header.command_opcode
-                    == super::command::fabrics::FabricHeaderOpcode::Fabrics as u8
-                    && (sqe.nsid.0 as u8
-                        == super::command::fabrics::FabricOpcode::PropertyGet as u8)
-                    || (sqe.nsid.0 as u8
-                        == super::command::fabrics::FabricOpcode::PropertySet as u8)
-                    || (sqe.nsid.0 as u8 == super::command::fabrics::FabricOpcode::Disconnect as u8)
-                {
+                if sqe.is_immediate() {
                     let head = self.queue.lock().await.skip_cmd();
                     // The command data isn't fetched here.
                     // TCP is the only fabric that is supported currently and,

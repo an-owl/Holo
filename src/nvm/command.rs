@@ -19,6 +19,25 @@ pub struct SubmissionQueueEntry {
     pub(crate) dword_10: [u32; 6],
 }
 
+impl SubmissionQueueEntry {
+    /// Assumes the SQE was submitted to the admin queue and determines if the command can skip the queue.
+    pub const fn is_immediate(&self) -> bool {
+        if self.is_fabric_immediate() {
+            return true;
+        }
+
+        let opcode = self.header.command_opcode;
+        opcode == admin::AdminCommand::KeepAlive as u8 || opcode == admin::AdminCommand::Abort as u8
+    }
+
+    pub const fn is_fabric_immediate(&self) -> bool {
+        self.header.command_opcode == fabrics::FabricHeaderOpcode::Fabrics as u8
+            && (self.nsid.0 as u8 == fabrics::FabricOpcode::Disconnect as u8
+                || self.nsid.0 as u8 == fabrics::FabricOpcode::PropertyGet as u8
+                || self.nsid.0 as u8 == fabrics::FabricOpcode::PropertySet as u8)
+    }
+}
+
 #[derive(Debug, Copy, Clone, FromBytes, KnownLayout, Immutable)]
 #[repr(C)]
 pub(crate) struct SqeHeader {
