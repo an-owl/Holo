@@ -1,3 +1,4 @@
+use crate::sgl;
 use bitfield::bitfield;
 use std::fmt::{Debug, Formatter};
 use std::marker::PhantomData;
@@ -6,7 +7,6 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 pub(super) mod admin;
 pub(super) mod fabrics;
 pub(super) mod queue;
-pub(crate) mod sgl;
 
 #[repr(C)]
 #[derive(Debug, FromBytes, KnownLayout, Immutable, Clone)]
