@@ -24,6 +24,10 @@ impl SubmissionQueue {
         self.queue.len()
     }
 
+    pub(crate) fn get(&mut self, index: usize) -> Option<(SubmissionQueueEntry, u16)> {
+        self.queue.remove(index)
+    }
+
     /// Push a SQE to the submission queue.
     ///
     /// Returns `Err(())` if the queue overflows.

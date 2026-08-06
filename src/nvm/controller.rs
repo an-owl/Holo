@@ -389,9 +389,9 @@ impl QueueWorker<Unbound> {
                                         _phantom: PhantomData,
                                     };
 
-                                            let Some(t) = NonZeroU16::new(args.queue_id) else {
-                                                todo!()
-                                            };
+                                    let Some(t) = NonZeroU16::new(args.queue_id) else {
+                                        todo!()
+                                    };
 
                                     match controller.bind_io(host, hid, subsys, t, que).await {
                                         Ok(()) => {}
@@ -469,8 +469,22 @@ impl QueueWorker<Unbound> {
     }
 }
 
-// todo: These should probably all be `&self`
 impl<Q> QueueWorker<Q> {
+    /// Fetches a submission queue entry from the queue that is ready for execution.
+    /// Returns the queue head pointer and command data.
+    /// If there is no command data then the data vector will be empty.
+    async fn pull(&mut self) -> Option<(u16, SubmissionQueueEntry, Vec<Box<[u8]>>)> {
+        // Fixme: this needs to check that the data has actually been fetched.
+        let (sqe, ptr) = self.queue.lock().await.pop()?;
+        let cid = sqe.header.command_id;
+
+        let data = self.data.lock().await.remove(&cid).unwrap_or_default();
+        Some((ptr, sqe, data))
+    }
+}
+
+// todo: These should probably all be `&self`
+impl<Q: Bound + 'static> QueueWorker<Q> {
     #[instrument(skip(self))] // todo: Add queue ID and, controller ID fields.
     pub(super) async fn run(self) {
         loop {
@@ -545,7 +559,7 @@ impl<Q> QueueWorker<Q> {
                     todo!()
                 };
 
-                if sqe.is_immediate() {
+                if Q::immediate(&sqe) {
                     let head = self.queue.lock().await.skip_cmd();
                     // The command data isn't fetched here.
                     // TCP is the only fabric that is supported currently and,
@@ -624,7 +638,9 @@ impl<Q> QueueWorker<Q> {
         }
         debug!("Attempting to start commands");
         if try_start {
-            while let Some(j) = self.try_start_command().await {
+            let mut pos = 0;
+            while let Some((j, p)) = self.try_start_command(pos).await {
+                pos = p;
                 self.cmd_running.push(j).await
             }
         }
@@ -638,42 +654,35 @@ impl<Q> QueueWorker<Q> {
     #[instrument(skip(self))]
     async fn try_start_command(
         &self,
-    ) -> Option<JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>> {
-        let mut count = 0;
-        let mut queue = self.queue.lock().await;
-        while let Some(command) = queue.inspect(count) {
-            if self.available_commands.load(Ordering::Relaxed) == 0 {
-                break;
+        at: usize,
+    ) -> Option<(
+        JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>,
+        usize,
+    )> {
+        // We can only start commands if we have a ticket.
+        if self.cmd_ticket() {
+            let mut count = at;
+            let mut queue = self.queue.lock().await;
+
+            while let Some(sqe) = queue.inspect(count) {
+                match self.inspect_cmd(sqe).await {
+                    Inspected::Ready => {
+                        let Some((sqe, head)) = queue.get(count) else {
+                            unreachable!()
+                        };
+                        let Some(data) = self.data.lock().await.remove(&sqe.header.command_id)
+                        else {
+                            unreachable!()
+                        };
+                        self.try_start_command_inner(head, sqe, data)
+                            .await
+                            .map(|j| (j, count));
+                    }
+
+                    Inspected::WaitingForData => {}
+                }
+                count += 1;
             }
-            count += 1;
-
-            debug!("Attempting to start command {command:?}");
-            if CommandDataDirection::from_u8(command.header.command_opcode).inbound() {
-                let data = match self.data.lock().await.entry(command.header.command_id) {
-                    Entry::Vacant(_) => continue,
-                    Entry::Occupied(e) => e.remove(),
-                };
-                let Some((command, sqh)) = queue.pop() else {
-                    unreachable!()
-                };
-
-                trace!("sq_ptr: {sqh:#x}");
-                let rc = self.try_start_command_inner(sqh, command, data).await;
-                if rc.is_some() {
-                    self.available_commands.fetch_sub(1, Ordering::Release);
-                };
-                return rc;
-            }
-        }
-
-        if self.available_commands.load(Ordering::Relaxed) != 0 {
-            self.signal
-                .lock()
-                .await
-                .send(QueueMessage::CommandComplete(core::mem::take(
-                    &mut self.available_commands.swap(0, Ordering::Relaxed),
-                )))
-                .expect("Controller pipe closed early");
         }
 
         None
@@ -693,13 +702,6 @@ impl<Q> QueueWorker<Q> {
         cmd: SubmissionQueueEntry,
         data: Vec<Box<[u8]>>,
     ) -> Option<JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>> {
-        if (CommandDataDirection::from_u8(cmd.header.command_opcode) != CommandDataDirection::None)
-            || data.len() > 0
-        {
-            warn!("Command data not ready");
-            return None;
-        }
-
         // Currently Just abort the command.
         Some(tokio::spawn(async move {
             (
@@ -712,6 +714,25 @@ impl<Q> QueueWorker<Q> {
                 Vec::new(),
             )
         }))
+    }
+
+    async fn inspect_cmd(&self, sqe: &SubmissionQueueEntry) -> Inspected {
+        // todo: Check prerequisites
+        if CommandDataDirection::from_u8(sqe.header.command_opcode).inbound() {
+            let l = self.data.lock().await;
+            match l.get(&sqe.header.command_id) {
+                None => panic!("Inbound command does not have associated data entry"),
+                Some(v) => {
+                    if v.is_empty() {
+                        Inspected::WaitingForData
+                    } else {
+                        Inspected::Ready
+                    }
+                }
+            }
+        } else {
+            Inspected::Ready
+        }
     }
 
     /// Attempts to run the fabrics command.
@@ -825,18 +846,6 @@ impl<Q> QueueWorker<Q> {
         }
     }
 
-    /// Fetches a submission queue entry from the queue that is ready for execution.
-    /// Returns the queue head pointer and command data.
-    /// If there is no command data then the data vector will be empty.
-    async fn pull(&mut self) -> Option<(u16, SubmissionQueueEntry, Vec<Box<[u8]>>)> {
-        // Fixme: this needs to check that the data has actually been fetched.
-        let (sqe, ptr) = self.queue.lock().await.pop()?;
-        let cid = sqe.header.command_id;
-
-        let data = self.data.lock().await.remove(&cid).unwrap_or_default();
-        Some((ptr, sqe, data))
-    }
-
     async fn send_cqe(&self, cqe: CompletionQueueEntry<Complete>, data: Vec<Box<[u8]>>) {
         let out_len = data.iter().map(|d| d.len()).sum::<usize>();
         info!("Completing: {cqe:?} with {} bytes", out_len);
@@ -850,6 +859,29 @@ impl<Q> QueueWorker<Q> {
                 data,
             })
             .await
+    }
+
+    fn cmd_ticket(&self) -> bool {
+        if std::any::TypeId::of::<Q>() == std::any::TypeId::of::<Admin>() {
+            return true;
+        }
+
+        // Performs a checked synchronized sub on `self.avaliable_commands`
+        // At the time of writing this shouldn't ever fail, because only one command will be started at a time.
+        loop {
+            let value = self.available_commands.load(Ordering::Acquire);
+            if value == 0 {
+                return false;
+            }
+            if self
+                .available_commands
+                .compare_exchange(value, value - 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                warn!("Ticket contended");
+                return true;
+            }
+        }
     }
 }
 
@@ -954,10 +986,32 @@ enum IngestState {
 
 pub enum Unbound {}
 pub enum Admin {}
+
+impl Bound for Admin {
+    fn immediate(sqe: &SubmissionQueueEntry) -> bool {
+        sqe.is_immediate()
+    }
+}
+
 pub enum IoQueue {}
+
+impl Bound for IoQueue {
+    fn immediate(sqe: &SubmissionQueueEntry) -> bool {
+        sqe.is_fabric_immediate()
+    }
+}
 pub(super) enum ConnectedQueue {
     Admin(QueueWorker<Admin>),
     IoQueue(QueueWorker<IoQueue>),
+}
+
+pub(super) trait Bound {
+    fn immediate(sqe: &SubmissionQueueEntry) -> bool;
+}
+
+enum Inspected {
+    Ready,
+    WaitingForData,
 }
 
 #[cfg(test)]
