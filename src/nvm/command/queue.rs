@@ -1,12 +1,18 @@
 use super::*;
+use bitflags::bitflags;
 use std::collections::VecDeque;
+use std::ops::Deref;
+use std::sync::atomic::Ordering;
 
 /// Submission queue.
 ///
 /// This handles storing pending commands and manages the queue head entry pointer.
+// todo: Change this so it's an MMU accelerated ringbuffer where the position is the SQ head pointer
+// This will need a tag to indicate the command has been run though.
+// Maybe use a command specific opcode?
 pub(crate) struct SubmissionQueue {
     queue_size: usize,
-    queue: VecDeque<(SubmissionQueueEntry, u16)>,
+    queue: VecDeque<TaggedEntry>,
     head_pointer: usize,
 }
 
@@ -25,7 +31,9 @@ impl SubmissionQueue {
     }
 
     pub(crate) fn get(&mut self, index: usize) -> Option<(SubmissionQueueEntry, u16)> {
-        self.queue.remove(index)
+        self.queue
+            .remove(index)
+            .map(|entry| (entry.sqe, entry.sq_head_pointer))
     }
 
     /// Push a SQE to the submission queue.
@@ -34,8 +42,12 @@ impl SubmissionQueue {
     /// It is the hosts responsibility to ensure this doesn't overflow.
     pub(crate) fn push(&mut self, entry: SubmissionQueueEntry) -> Result<(), ()> {
         if self.queue.len() <= self.queue_size {
-            self.queue
-                .push_back((entry, (self.head_pointer % self.queue_size) as u16));
+            let entry = TaggedEntry {
+                sqe: entry,
+                entry_state: AtomicEntryState::new(),
+                sq_head_pointer: (self.head_pointer % self.queue_size) as u16,
+            };
+            self.queue.push_back(entry);
             self.advance_head();
             Ok(())
         } else {
@@ -59,14 +71,67 @@ impl SubmissionQueue {
     /// Pops a submission queue entry, returns and increments the SQHP.
     pub(crate) fn pop(&mut self) -> Option<(SubmissionQueueEntry, u16)> {
         let rc = self.queue.pop_front()?;
-        Some(rc)
+        Some((rc.sqe, rc.sq_head_pointer))
     }
 
     /// Returns a reference to an SQE.
     ///
     /// This can be used to prefetch data before the command is executed.
-    pub(crate) fn inspect(&self, index: usize) -> Option<&SubmissionQueueEntry> {
-        self.queue.get(index).map(|e| &e.0)
+    pub(crate) fn inspect(&self, index: usize) -> Option<&TaggedEntry> {
+        self.queue.get(index)
+    }
+}
+
+pub(crate) struct TaggedEntry {
+    sqe: SubmissionQueueEntry,
+    entry_state: AtomicEntryState,
+    sq_head_pointer: u16,
+}
+
+impl TaggedEntry {
+    pub(crate) fn fetched_data(&self) {
+        self.entry_state.update(|mut s| {
+            s.set(EntryState::FETCHED_DATA, true);
+            s
+        })
+    }
+
+    pub(crate) fn state(&self) -> EntryState {
+        self.entry_state.get()
+    }
+}
+
+impl Deref for TaggedEntry {
+    type Target = SubmissionQueueEntry;
+
+    fn deref(&self) -> &Self::Target {
+        &self.sqe
+    }
+}
+
+bitflags! {
+    pub(crate) struct EntryState: u16 {
+        const FETCHED_DATA = 1 << 1;
+    }
+}
+
+struct AtomicEntryState(std::sync::atomic::AtomicU16);
+
+impl AtomicEntryState {
+    const fn new() -> Self {
+        Self(std::sync::atomic::AtomicU16::new(0))
+    }
+
+    fn get(&self) -> EntryState {
+        EntryState::from_bits_retain(self.0.load(Ordering::Relaxed))
+    }
+
+    fn set(&self, state: EntryState) {
+        self.0.store(state.bits(), Ordering::Relaxed);
+    }
+
+    fn update<F: Fn(EntryState) -> EntryState>(&self, f: F) {
+        self.set(f(self.get()));
     }
 }
 
