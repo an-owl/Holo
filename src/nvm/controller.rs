@@ -501,7 +501,19 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                 }.fuse() => {}
                 _ = async {
                     loop {
-                        self.cmd_running.next().await;
+                        let Some(completion) = self.cmd_running.next().await else {
+                            continue;
+                        };
+                        let completion = completion.unwrap();
+
+                        let cid = completion.0.cid;
+                        trace!("Completed {:?}, queueing completion", cid);
+                        self.outbound_manager.push(
+                            Response::Capsule {
+                                completion: (*completion.0.as_bytes()).try_into().unwrap(),
+                                data: completion.1,
+                            }
+                        ).await;
                     }
                 }.fuse() => {}
                 _ = async {
