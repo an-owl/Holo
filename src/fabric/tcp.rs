@@ -566,12 +566,23 @@ impl Port for TcpPort {
         .boxed()
     }
 
-    fn receive_data(&self, command: u16, count: u64) -> anyhow::Result<()> {
+    fn receive_data(&self, command: u16, sgl: crate::sgl::SglDescriptorRaw) -> anyhow::Result<()> {
+        const NON_CAPSULE_DATA: u8 = 0xa;
+        const IN_CAPSULE_DATA: u8 = 0x1;
+
+        match sgl.tag().sub_typ() {
+            NON_CAPSULE_DATA => {}
+            IN_CAPSULE_DATA => debug!("{command:#x} has, in capsule data, ignoring"),
+
+            // fixme: This is a real error that should be properly handled.
+            st => bail!("Invalid SGL tag {st:#x}"),
+        }
+
         match self.data.try_lock() {
-            Ok(mut data) => data.allocate(command, count as u32),
+            Ok(mut data) => data.allocate(command, sgl.len()),
             Err(_) => {
                 warn!("Blocking on mutex");
-                self.data.blocking_lock().allocate(command, count as u32)
+                self.data.blocking_lock().allocate(command, sgl.len())
             }
         };
         Ok(())

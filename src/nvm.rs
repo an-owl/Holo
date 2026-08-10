@@ -152,6 +152,7 @@ trait ControllerQueue {
 mod tests {
     use crate::fabric::{Message, PortInformation, Response};
     use crate::nvm::{ControllerDynamic, Subsystem};
+    use crate::sgl::SglDescriptorRaw;
     use futures_util::FutureExt;
     use futures_util::future::BoxFuture;
     use std::sync::Arc;
@@ -176,7 +177,7 @@ mod tests {
             async { () }.boxed()
         }
 
-        fn receive_data(&self, _command: u16, _count: u64) -> anyhow::Result<()> {
+        fn receive_data(&self, _command: u16, _sgl: SglDescriptorRaw) -> anyhow::Result<()> {
             Ok(())
         }
 
@@ -251,7 +252,7 @@ mod tests {
             .boxed()
         }
 
-        fn receive_data(&self, _: u16, _: u64) -> anyhow::Result<()> {
+        fn receive_data(&self, _: u16, _: SglDescriptorRaw) -> anyhow::Result<()> {
             Ok(())
         }
 

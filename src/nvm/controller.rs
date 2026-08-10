@@ -659,6 +659,10 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
         JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>,
         usize,
     )> {
+        // todo: Change this to a memory quota
+        // Otherwise this will absolutely run out of memory on request.
+        const FETCH_DATA_POS: usize = 64;
+
         // We can only start commands if we have a ticket.
         if self.cmd_ticket() {
             let mut count = at;
@@ -679,7 +683,21 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                             .map(|j| (j, count));
                     }
 
-                    Inspected::WaitingForData => {}
+                    Inspected::WaitingForData => {
+                        if count < FETCH_DATA_POS
+                            || !sqe
+                                .state()
+                                .contains(super::command::queue::EntryState::FETCHED_DATA)
+                        {
+                            let Ok(()) = self
+                                .port
+                                .receive_data(sqe.header.command_id.raw(), sqe.data_ptr)
+                            else {
+                                todo!("Command data error")
+                            };
+                            sqe.fetched_data();
+                        }
+                    }
                 }
                 count += 1;
             }

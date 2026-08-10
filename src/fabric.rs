@@ -42,7 +42,9 @@ pub trait Port: Send + Sync {
     /// Indicates to the port that it should get ready to receive out-of-capsule command data.
     ///
     /// This data shall be received via the [Self::receive] function.
-    fn receive_data(&self, command: u16, count: u64) -> anyhow::Result<()>;
+    fn receive_data(&self, command: u16, count: crate::sgl::SglDescriptorRaw)
+    -> anyhow::Result<()>;
+
     /// Disconnect the port.
     fn disconnect(self) -> BoxFuture<'static, anyhow::Result<()>>;
 

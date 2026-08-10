@@ -56,6 +56,10 @@ impl CommandId {
     pub(crate) fn new(raw: u16) -> Self {
         Self(raw)
     }
+
+    pub(crate) fn raw(&self) -> u16 {
+        self.0
+    }
 }
 
 bitfield! {
