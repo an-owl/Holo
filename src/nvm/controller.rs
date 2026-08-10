@@ -25,6 +25,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, error, info, instrument, trace, warn};
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
+mod processing;
 mod properties;
 mod signalling;
 
@@ -1066,14 +1067,13 @@ enum Inspected {
 mod tests {
     use super::super::tests::{MessageOnlyPort, TestPort};
     use super::*;
-    use crate::fabric::{Message, Port, Response};
+    use crate::fabric::{Message, Response};
+    use crate::nvm::controller::properties::ControllerState;
     use crate::nvm::{ControllerDynamic, Subsystem};
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::select;
     use tokio::time::timeout;
-    use tracing_subscriber::fmt::time;
-    use tracing_subscriber::util::SubscriberInitExt;
 
     #[tokio::test]
     async fn ctl_connect() {
@@ -1330,5 +1330,62 @@ mod tests {
             u64::from_le_bytes(completion[0..8].try_into().unwrap()) & 1,
             1
         );
+    }
+
+    #[tokio::test]
+    async fn identify_controller() {
+        let sys = Arc::new(Subsystem {
+            controllers: ControllerDynamic::new(),
+            fabric: vec![],
+        });
+
+        let (cf, que) = signalling::create_fifo();
+
+        let ctl = Arc::new(Controller {
+            id: ControllerId(1),
+            arbiter_running: atomic::AtomicBool::new(false),
+            state: ControllerState::new(),
+            inner: tokio::sync::RwLock::new(ControllerInner {
+                host_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
+                subsys_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
+                host_id: 1,
+                admin_queue: que,
+                io_queue: BTreeMap::new(),
+            }),
+        });
+
+        let c: Arc<dyn ControllerProperties> = ctl.clone();
+
+        let (port, mut host) = MessageOnlyPort::new();
+        let queue = QueueWorker::<Admin> {
+            port: Box::new(port),
+            subsys: sys,
+            controller: Arc::downgrade(&c),
+            fabric_state: Default::default(),
+            queue: tokio::sync::Mutex::new(SubmissionQueue::new(64, 0)),
+            data: tokio::sync::Mutex::new(BTreeMap::new()),
+            signal: tokio::sync::Mutex::new(cf),
+            available_commands: Default::default(),
+            cmd_running: TaskManager::new(),
+            outbound_manager: OutboundManager::new(),
+            _phantom: Default::default(),
+        };
+
+        tokio::spawn(ctl.arbiter());
+        tokio::spawn(queue.run());
+
+        host.send(Message::Capsule {
+            command: *include_bytes!("../../tests/packets/identify-ctl"),
+            command_data: Box::from([]),
+        })
+        .await;
+
+        let t = host.receive().await;
+        match t {
+            Response::Capsule { completion, data } => {
+                assert_eq!(completion[14..16], [2, 0]);
+                assert_eq!(data.len(), 0);
+            }
+        }
     }
 }
