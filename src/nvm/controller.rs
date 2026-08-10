@@ -570,17 +570,22 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                     return Ok(IngestState::Immediate);
                 }
 
-                let None = self
-                    .data
-                    .lock()
-                    .await
-                    .insert(sqe.header.command_id, vec![command_data])
-                else {
-                    todo!()
-                };
-
-                // TODO: Check whether we need to fetch data
-                // Also maybe add a marker to indicate that the data is not ready
+                // Only add data entry if the command actually requires command data.
+                if CommandDataDirection::from_u8(sqe.header.command_opcode).inbound() {
+                    let cmd_data = if command_data.is_empty() {
+                        vec![]
+                    } else {
+                        vec![command_data]
+                    };
+                    let None = self
+                        .data
+                        .lock()
+                        .await
+                        .insert(sqe.header.command_id, cmd_data)
+                    else {
+                        todo!()
+                    };
+                }
 
                 let Ok(()) = self.queue.lock().await.push(sqe) else {
                     todo!("I'm not sure what error this is")
@@ -674,16 +679,29 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                         let Some((sqe, head)) = queue.get(count) else {
                             unreachable!()
                         };
-                        let Some(data) = self.data.lock().await.remove(&sqe.header.command_id)
-                        else {
-                            unreachable!()
+
+                        // If inbound data is required then fetch it from the data manager.
+                        // If not then just construct empty data.
+                        let data = if CommandDataDirection::from_u8(sqe.header.command_opcode)
+                            .inbound()
+                        {
+                            let Some(data) = self.data.lock().await.remove(&sqe.header.command_id)
+                            else {
+                                unreachable!()
+                            };
+                            data
+                        } else {
+                            vec![]
                         };
-                        self.try_start_command_inner(head, sqe, data)
+
+                        return self
+                            .try_start_command_inner(head, sqe, data)
                             .await
                             .map(|j| (j, count));
                     }
 
                     Inspected::WaitingForData => {
+                        debug!(cid = ?sqe.header.command_id, "Feting data");
                         if count < FETCH_DATA_POS
                             || !sqe
                                 .state()
