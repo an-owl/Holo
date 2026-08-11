@@ -5,6 +5,7 @@ use tracing::{error, instrument};
 pub mod fabric;
 pub mod nvm;
 pub mod sgl;
+pub mod string;
 
 /// This contains an NVMe Qualified Name.
 ///
