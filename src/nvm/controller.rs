@@ -243,7 +243,7 @@ impl ControllerId {
 pub(super) struct QueueWorker<Q> {
     port: Box<dyn crate::fabric::Port>,
     subsys: Arc<super::Subsystem>,
-    controller: Weak<dyn ControllerProperties>,
+    controller: Weak<Controller>,
     fabric_state: tokio::sync::Mutex<FabricsCommandEngine>,
     queue: tokio::sync::Mutex<SubmissionQueue>,
     data: tokio::sync::Mutex<BTreeMap<CommandId, Vec<Box<[u8]>>>>,
@@ -313,9 +313,7 @@ impl QueueWorker<Unbound> {
                                 let this = QueueWorker::<Admin> {
                                     port: self.port,
                                     subsys: self.subsys,
-                                    controller: Arc::downgrade(
-                                        &(controller.clone() as Arc<dyn ControllerProperties>),
-                                    ),
+                                    controller: Arc::downgrade(&controller),
                                     fabric_state: self.fabric_state,
                                     queue: self.queue,
                                     data: self.data,
@@ -377,9 +375,7 @@ impl QueueWorker<Unbound> {
                                     let this = QueueWorker::<IoQueue> {
                                         port: self.port,
                                         subsys: self.subsys,
-                                        controller: Arc::downgrade(
-                                            &(controller.clone() as Arc<dyn ControllerProperties>),
-                                        ),
+                                        controller: Arc::downgrade(&controller),
                                         fabric_state: self.fabric_state,
                                         queue: self.queue,
                                         data: self.data,
@@ -1354,13 +1350,11 @@ mod tests {
             }),
         });
 
-        let c: Arc<dyn ControllerProperties> = ctl.clone();
-
         let (port, mut host) = MessageOnlyPort::new();
         let queue = QueueWorker::<Admin> {
             port: Box::new(port),
             subsys: sys,
-            controller: Arc::downgrade(&c),
+            controller: Arc::downgrade(&ctl),
             fabric_state: Default::default(),
             queue: tokio::sync::Mutex::new(SubmissionQueue::new(64, 0)),
             data: tokio::sync::Mutex::new(BTreeMap::new()),
@@ -1371,7 +1365,7 @@ mod tests {
             _phantom: Default::default(),
         };
 
-        tokio::spawn(ctl.arbiter());
+        tokio::spawn(ctl.clone().arbiter());
         tokio::spawn(queue.run());
 
         host.send(Message::Capsule {
