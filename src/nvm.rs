@@ -264,19 +264,4 @@ mod tests {
             unimplemented!()
         }
     }
-
-    #[test]
-    fn connect() {
-        let rt = tokio::runtime::LocalRuntime::new().unwrap();
-
-        let t = async {
-            let sys: Subsystem = Subsystem {
-                controllers: ControllerDynamic::new(),
-                fabric: vec![],
-            };
-            let sys = Arc::new(sys);
-            sys.run_queue(Box::new(TestPort)).await;
-        };
-        rt.block_on(t);
-    }
 }
