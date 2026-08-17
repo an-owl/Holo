@@ -1,6 +1,7 @@
 use std::ffi::CStr;
 use std::fmt::Display;
 use tracing::{error, instrument};
+use zerocopy::{Immutable, IntoBytes};
 
 pub mod fabric;
 pub mod nvm;
@@ -20,7 +21,8 @@ pub mod string;
 /// 3. A URL in reverse domain order (`com.xyz` instead of `xyz.com`), or `org.nvmexpress`
 /// 4. The string ":"
 /// 5. A string which is unique to the domain.
-#[derive(Debug, Eq, PartialEq, Clone)]
+#[derive(Debug, Eq, PartialEq, Clone, IntoBytes, Immutable)]
+#[repr(C)]
 pub struct NvmeQualifiedName([u8; 256]);
 
 impl NvmeQualifiedName {
