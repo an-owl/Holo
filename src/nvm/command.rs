@@ -1,6 +1,6 @@
 use crate::sgl;
 use bitfield::bitfield;
-use std::fmt::{Debug, Formatter};
+use std::fmt::{Debug, Display, Formatter};
 use std::marker::PhantomData;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
@@ -59,6 +59,12 @@ impl CommandId {
 
     pub(crate) fn raw(&self) -> u16 {
         self.0
+    }
+}
+
+impl Display for CommandId {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#x}", self.0)
     }
 }
 
