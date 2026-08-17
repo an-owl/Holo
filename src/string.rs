@@ -1,10 +1,10 @@
-use zerocopy::IntoBytes;
+use zerocopy::{Immutable, IntoBytes};
 
 const PAD_CHAR: u8 = 0x20;
 
 /// Contains a fixed length string padded suitable for use as an NVMe ASCII string.
 #[repr(transparent)]
-#[derive(Clone, Copy, IntoBytes)]
+#[derive(Clone, Copy, IntoBytes, Immutable)]
 pub struct Pstr<const N: usize>([u8; N]);
 
 impl<const N: usize> Pstr<N> {
