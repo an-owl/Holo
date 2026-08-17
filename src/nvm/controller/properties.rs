@@ -400,7 +400,7 @@ bitflags! {
     }
 }
 
-mod constants {
+pub mod constants {
     // Many consts in here will never be used, due to this being a message based implementation.
     // However, I think all the capabilities should be included for completeness.
     #![allow(dead_code)]
