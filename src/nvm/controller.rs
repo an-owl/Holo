@@ -480,32 +480,32 @@ impl<Q> QueueWorker<Q> {
     }
 }
 
-// todo: These should probably all be `&self`
 impl<Q: Bound + 'static> QueueWorker<Q> {
     #[instrument(skip(self))] // todo: Add queue ID and, controller ID fields.
     pub(super) async fn run(self) {
+        let this = Arc::new(self);
         loop {
             futures_util::select! {
                 _ = async {
                     loop {
-                        self.manage_ingest().await;
+                        this.manage_ingest().await;
                     }
                 }.fuse() => {}
                 _ = async {
                     loop {
-                        self.handle_signal().await;
+                        this.handle_signal().await;
                     }
                 }.fuse() => {}
                 _ = async {
                     loop {
-                        let Some(completion) = self.cmd_running.next().await else {
+                        let Some(completion) = this.cmd_running.next().await else {
                             continue;
                         };
                         let completion = completion.unwrap();
 
                         let cid = completion.0.cid;
                         trace!("Completed {:?}, queueing completion", cid);
-                        self.outbound_manager.push(
+                        this.outbound_manager.push(
                             Response::Capsule {
                                 completion: (*completion.0.as_bytes()).try_into().unwrap(),
                                 data: completion.1,
@@ -515,7 +515,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                 }.fuse() => {}
                 _ = async {
                     loop {
-                        self.outbound_manager.run(&*self.port).await
+                        this.outbound_manager.run(&*this.port).await
                     }
                 }.fuse() => {}
             }
@@ -558,7 +558,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
     ///
     /// If an error condition is received then this will transform the condition into a
     /// [FabricError] to indicate thew action that must be taken.
-    async fn ingest(&self) -> Result<IngestState, FabricError> {
+    async fn ingest(self: &Arc<Self>) -> Result<IngestState, FabricError> {
         match self.port.receive().await {
             Ok(Message::Capsule {
                 command,
@@ -624,7 +624,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
     ///
     /// This fn can return `Some` when an immediate command is processed.
     /// If this occurs the controller must send the response to the port.
-    async fn manage_ingest(&self) {
+    async fn manage_ingest(self: &Arc<Self>) {
         let rc = self.ingest().await;
         let try_start;
 
@@ -667,7 +667,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
     /// When no commands can be executed then this fn will yield it's available commands.
     #[instrument(skip(self))]
     async fn try_start_command(
-        &self,
+        self: &Arc<Self>,
         at: usize,
     ) -> Option<(
         JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>,
@@ -742,7 +742,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
     ///  * `cmd` is a fabrics command.
     #[instrument(skip(self))]
     async fn try_start_command_inner(
-        &self,
+        self: &Arc<Self>,
         head: u16,
         cmd: SubmissionQueueEntry,
         data: Vec<Box<[u8]>>,
