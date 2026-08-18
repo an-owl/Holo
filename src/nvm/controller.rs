@@ -7,11 +7,11 @@ use crate::nvm::command::{
     CommandDataDirection, CommandId, Complete, CompletionQueueEntry, CompletionStatus,
     FabricsStatus, GeneralStatus, NvmeCommandStatus, NvmeGenericStatus, SubmissionQueueEntry,
 };
+use crate::nvm::controller::processing::CommandProcessor;
 use crate::nvm::controller::properties::ControllerProperties;
 use crate::nvm::controller::signalling::{ControllerMessage, QueueMessage};
 use futures_util::stream::FuturesUnordered;
-use futures_util::{FutureExt, StreamExt, poll};
-use std::collections::btree_map::Entry;
+use futures_util::{FutureExt, StreamExt};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Formatter;
 use std::marker::PhantomData;
@@ -747,17 +747,12 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
         cmd: SubmissionQueueEntry,
         data: Vec<Box<[u8]>>,
     ) -> Option<JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>> {
-        // Currently Just abort the command.
+        let t = Q::get_cmd_processor(self);
         Some(tokio::spawn(async move {
-            (
-                CompletionQueueEntry::new(
-                    cmd.header.command_id,
-                    CompletionStatus::new_simple(NvmeGenericStatus::InvalidCommandOpcode),
-                    head,
-                    0,
-                ),
-                Vec::new(),
-            )
+            t.run(cmd, data)
+                .await
+                .map(|(c, d)| (c.set_head_ptr(head), d))
+                .await
         }))
     }
 
@@ -1392,8 +1387,8 @@ mod tests {
         let t = host.receive().await;
         match t {
             Response::Capsule { completion, data } => {
-                assert_eq!(completion[14..16], [2, 0]);
-                assert_eq!(data.len(), 0);
+                assert_eq!(completion[14..16], [0, 0]);
+                assert_eq!(data.len(), 1);
             }
         }
     }
