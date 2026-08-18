@@ -1033,16 +1033,28 @@ pub enum Unbound {}
 pub enum Admin {}
 
 impl Bound for Admin {
+    type CommandProcessor = processing::admin::AdminCommandProcessor;
     fn immediate(sqe: &SubmissionQueueEntry) -> bool {
         sqe.is_immediate()
+    }
+
+    fn get_cmd_processor(q: &Arc<QueueWorker<Self>>) -> Self::CommandProcessor {
+        processing::admin::AdminCommandProcessor::new(q)
     }
 }
 
 pub enum IoQueue {}
 
 impl Bound for IoQueue {
+    //fixme: Temporarily set to admin, I'll get to it
+    type CommandProcessor = processing::admin::AdminCommandProcessor;
+
     fn immediate(sqe: &SubmissionQueueEntry) -> bool {
         sqe.is_fabric_immediate()
+    }
+
+    fn get_cmd_processor(q: &Arc<QueueWorker<Self>>) -> Self::CommandProcessor {
+        todo!()
     }
 }
 pub(super) enum ConnectedQueue {
@@ -1050,8 +1062,11 @@ pub(super) enum ConnectedQueue {
     IoQueue(QueueWorker<IoQueue>),
 }
 
-pub(super) trait Bound {
+pub(super) trait Bound: Sized + Sync + Send + 'static {
+    type CommandProcessor: CommandProcessor;
+
     fn immediate(sqe: &SubmissionQueueEntry) -> bool;
+    fn get_cmd_processor(q: &Arc<QueueWorker<Self>>) -> Self::CommandProcessor;
 }
 
 enum Inspected {
