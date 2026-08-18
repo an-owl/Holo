@@ -65,3 +65,32 @@ impl<const N: usize> core::ops::Deref for Pstr<N> {
         self.as_str()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::string::Pstr;
+
+    #[test]
+    fn string_max_length() {
+        let s = Pstr::<4>::try_new_from_str("Holo").unwrap();
+        assert_eq!(s.as_str(), "Holo");
+    }
+
+    #[test]
+    fn string_padded() {
+        let s = Pstr::<10>::try_new_from_str("Holo").unwrap();
+        assert_eq!(s.as_str(), "Holo      ");
+    }
+
+    #[test]
+    fn string_truncated() {
+        let s = Pstr::<10>::new_truncate("Lorem ipsum dolor sit amet.");
+        assert_eq!(s.as_str(), "Lorem ipsu");
+    }
+
+    #[test]
+    fn string_truncated_with_pad() {
+        let s = Pstr::<9>::new_truncate("𒃴𒃴𒃴𒃴𒃴𒃴𒃴𒃴𒃴");
+        assert_eq!(s.as_str(), "𒃴𒃴 ");
+    }
+}
