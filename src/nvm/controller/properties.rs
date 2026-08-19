@@ -336,6 +336,10 @@ pub(super) struct ControllerState {
     ///
     /// When this is set the controller is currently running and executing commands.
     pub(super) ready: AtomicBool,
+
+    /// Indicates support for the retry field in the submission queue & retry times.
+    /// This also allowed returning the [NvmeGenericStatus::CommandInterrupted] status.
+    pub(super) advanced_command_retry: AtomicBool,
 }
 
 impl ControllerState {
@@ -348,6 +352,7 @@ impl ControllerState {
             cq_ent_size: AtomicU8::new(0),
             crashed: AtomicBool::new(false),
             ready: AtomicBool::new(false),
+            advanced_command_retry: AtomicBool::new(false),
         }
     }
 

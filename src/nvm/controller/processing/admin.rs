@@ -1,5 +1,6 @@
 use crate::nvm::command::{
-    CompletionQueueEntry, CompletionStatus, NoHeadPtr, NvmeGenericStatus, SubmissionQueueEntry,
+    CompletionQueueEntry, CompletionStatus, NoHeadPtr, NvmeCommandStatus, NvmeGenericStatus,
+    SubmissionQueueEntry,
 };
 use crate::nvm::controller::processing::CommandProcessor;
 use futures_util::FutureExt;
@@ -7,8 +8,10 @@ use std::sync::Arc;
 use tracing::{debug, error, info, instrument};
 use zerocopy::try_transmute;
 
+mod features;
 mod identify;
 
+use crate::nvm::controller::processing::admin::features::FeatureId;
 use crate::nvm::controller::{Admin, Controller};
 use identify::*;
 
@@ -69,7 +72,7 @@ impl AdminCommandProcessor {
     async fn run_command(
         &self,
         sqe: SubmissionQueueEntry,
-        _data: Vec<Box<[u8]>>,
+        data: Vec<Box<[u8]>>,
     ) -> (CompletionStatus, Vec<Box<[u8]>>) {
         info!("Executing command id {}", sqe.header.command_id);
 
@@ -107,7 +110,18 @@ impl AdminCommandProcessor {
 
             crate::nvm::command::admin::AdminCommand::Abort => todo!(),
             crate::nvm::command::admin::AdminCommand::GetLogPage => todo!(),
-            crate::nvm::command::admin::AdminCommand::SetFeatures => todo!(),
+            crate::nvm::command::admin::AdminCommand::SetFeatures => {
+                match FeatureId::try_from_cqe(&sqe) {
+                    Some((feature, save)) => {
+                        let c = features::set_features(self, feature, save, data);
+                        (c, Vec::new())
+                    }
+                    None => (
+                        CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable),
+                        Vec::new(),
+                    ),
+                }
+            }
             crate::nvm::command::admin::AdminCommand::GetFeatures => todo!(),
             crate::nvm::command::admin::AdminCommand::AsyncEventReq => todo!(),
 
@@ -192,7 +206,8 @@ mod tests {
     use crate::nvm::command::admin::AdminCommand;
     use crate::nvm::command::queue::SubmissionQueue;
     use crate::nvm::command::{
-        CommandId, CommandOptions, NamespaceId, SqeHeader, SubmissionQueueEntry,
+        CommandId, CommandOptions, CompletionQueueEntry, CompletionStatus, NamespaceId, NoHeadPtr,
+        SqeHeader, SubmissionQueueEntry,
     };
     use crate::nvm::controller::processing::CommandProcessor;
     use crate::nvm::controller::processing::admin::AdminCommandProcessor;
@@ -206,7 +221,7 @@ mod tests {
     use crate::sgl::SglDescriptorRaw;
     use std::collections::BTreeMap;
     use std::sync::{Arc, atomic};
-    use zerocopy::TryFromBytes;
+    use zerocopy::{IntoBytes, TryFromBytes};
 
     #[tokio::test]
     async fn id_ctl() {
@@ -269,5 +284,78 @@ mod tests {
         assert_eq!(t.1.len(), 1);
         let sts = t.0.status;
         assert_eq!(sts, CompletionStatus::success());
+    }
+
+    #[tokio::test]
+    async fn set_feature_adv_cmd_retry() {
+        tracing_subscriber::fmt::init();
+        let sys = Arc::new(Subsystem {
+            controllers: ControllerDynamic::new(),
+            fabric: vec![],
+        });
+
+        let (cf, que) = signalling::create_fifo();
+
+        let ctl = Arc::new(Controller {
+            id: ControllerId(1),
+            arbiter_running: atomic::AtomicBool::new(false),
+            state: ControllerState::new(),
+            inner: tokio::sync::RwLock::new(ControllerInner {
+                host_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
+                subsys_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
+                host_id: 1,
+                admin_queue: que,
+                io_queue: BTreeMap::new(),
+            }),
+        });
+
+        let (port, host) = MessageOnlyPort::new();
+        let queue = QueueWorker::<Admin> {
+            port: Box::new(port),
+            subsys: sys,
+            controller: Arc::downgrade(&ctl),
+            fabric_state: Default::default(),
+            queue: tokio::sync::Mutex::new(SubmissionQueue::new(64, 0)),
+            data: tokio::sync::Mutex::new(BTreeMap::new()),
+            signal: tokio::sync::Mutex::new(cf),
+            available_commands: Default::default(),
+            cmd_running: TaskManager::new(),
+            outbound_manager: OutboundManager::new(),
+            _phantom: Default::default(),
+        };
+
+        let proc = AdminCommandProcessor(Arc::new(queue));
+
+        let mut cmd_data = vec![1];
+        for _ in 0..512 {
+            cmd_data.push(0);
+        }
+        let t = proc
+            .run(
+                SubmissionQueueEntry {
+                    header: SqeHeader {
+                        command_opcode: AdminCommand::SetFeatures as u8,
+                        command_options: CommandOptions(0),
+                        command_id: CommandId::new(0),
+                    },
+                    nsid: NamespaceId(0),
+                    dword_2: [0; _],
+                    metadata_ptr: 0,
+                    data_ptr: SglDescriptorRaw::try_read_from_bytes(&[0u8; 16]).unwrap(),
+                    dword_10: [0x16, 0, 0, 0, 0, 0],
+                },
+                vec![cmd_data.into_boxed_slice()],
+            )
+            .await
+            .await;
+
+        assert_eq!(t.1.len(), 0);
+        let sts = t.0.status;
+        assert_eq!(
+            sts,
+            CompletionStatus::success(),
+            "Status is {:#x}",
+            u16::from_le_bytes(sts.as_bytes().try_into().unwrap())
+        );
     }
 }
