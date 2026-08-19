@@ -230,7 +230,7 @@ mod tests {
             }),
         });
 
-        let (port, mut host) = MessageOnlyPort::new();
+        let (port, host) = MessageOnlyPort::new();
         let queue = QueueWorker::<Admin> {
             port: Box::new(port),
             subsys: sys,
@@ -247,7 +247,7 @@ mod tests {
 
         let proc = AdminCommandProcessor(Arc::new(queue));
 
-        let t = proc
+        let t: (CompletionQueueEntry<NoHeadPtr>, Vec<Box<[u8]>>) = proc
             .run(
                 SubmissionQueueEntry {
                     header: SqeHeader {
@@ -265,5 +265,9 @@ mod tests {
             )
             .await
             .await;
+
+        assert_eq!(t.1.len(), 1);
+        let sts = t.0.status;
+        assert_eq!(sts, CompletionStatus::success());
     }
 }

@@ -223,7 +223,7 @@ impl CompletionQueueEntry<NoHeadPtr> {
     }
 }
 
-#[derive(Clone, Copy, Debug, IntoBytes, Immutable)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, IntoBytes, Immutable)]
 pub struct CompletionStatus(u16);
 
 impl CompletionStatus {
