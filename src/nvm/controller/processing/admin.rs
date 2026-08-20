@@ -10,8 +10,10 @@ use zerocopy::try_transmute;
 
 mod features;
 mod identify;
+mod log_page;
 
 use crate::nvm::controller::processing::admin::features::FeatureId;
+use crate::nvm::controller::processing::admin::log_page::LogPageId;
 use crate::nvm::controller::{Admin, Controller};
 use identify::*;
 
