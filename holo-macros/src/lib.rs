@@ -2,12 +2,14 @@ use proc_macro::TokenStream;
 use quote::{ToTokens, TokenStreamExt, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
-use syn::{Expr, Ident, ItemEnum, Token, Variant};
+use syn::{Expr, Ident, ItemEnum, Meta, Token, Variant};
 
 #[proc_macro_attribute]
 pub fn command_set(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut cs: CommandSetParser = syn::parse_macro_input!(item as CommandSetParser);
-    let output_name: Ident = syn::parse_macro_input!(attr as Ident);
+    let Ok(output_name): Result<Ident, _> = syn::parse(attr) else {
+        return quote! {compile_error!("`command_set` requires a manifest identifier")}.into();
+    };
 
     cs.cmd_struct_ident = Some(output_name);
 
@@ -17,7 +19,6 @@ pub fn command_set(attr: TokenStream, item: TokenStream) -> TokenStream {
 struct CommandSetParser {
     cmd_struct_ident: Option<Ident>,
     en: ItemEnum,
-    disable: Vec<usize>,
     attrs: Vec<(usize, CmdAttrs)>,
 }
 
@@ -28,13 +29,14 @@ impl CommandSetParser {
 
             let mut ignored_attrs = Vec::new();
             for attr in std::mem::take(&mut variant.attrs) {
-                if CommandDisable::is_attr(&attr) {
-                    println!("Is disabled");
-                    // We don't need any more info except which commands to disable.
-                    self.disable.push(opcode);
-                }
                 if CmdAttrs::is_attr(&attr) {
-                    self.attrs.push((opcode, attr.parse_args()?));
+                    match attr.meta {
+                        Meta::Path(_) => self.attrs.push((opcode, CmdAttrs::no_args())),
+                        Meta::List(_) => self.attrs.push((opcode, attr.parse_args()?)),
+                        Meta::NameValue(_) => {
+                            return Err(syn::Error::new(attr.span(), "Invalid attribute format"));
+                        }
+                    }
                 } else {
                     ignored_attrs.push(attr);
                 }
@@ -68,7 +70,6 @@ impl Parse for CommandSetParser {
         let mut this = Self {
             cmd_struct_ident: None,
             en: input.parse()?,
-            disable: Vec::new(),
             attrs: Vec::new(),
         };
         this.parse_attributes()?;
@@ -81,38 +82,24 @@ impl ToTokens for CommandSetParser {
         // Dump the enum with stripped attrs
         self.en.to_tokens(tokens);
 
-        let empty_manafest_body = quote! {[::holo_nvme::nvm::controller::processing::admin::log_page::CommandsAndEffectsBits::empty();256]};
+        let empty_manafest_body =
+            quote! {[::holo_nvme::nvm::command::CommandsAndEffectsField::empty();256]};
         let manafest_name = self.cmd_struct_ident.clone().unwrap();
 
-        let (opcode, properties): (Vec<_>, Vec<_>) = self
-            .attrs
-            .clone()
-            .into_iter()
-            .filter(|(opcode, _)| !self.disable.contains(opcode))
-            .unzip();
+        let (opcode, properties): (Vec<_>, Vec<_>) = self.attrs.clone().into_iter().unzip();
 
         let opcode = opcode.iter();
         let properties = properties.iter();
 
         tokens.append_all(quote! {
-            const #manafest_name = {
+            const #manafest_name: [::holo_nvme::nvm::command::CommandsAndEffectsField;256] = {
                 let mut held = #empty_manafest_body;
 
-                #(held[#opcode] = CommandsAndEffectsField::new(#properties);)*
+                #(held[#opcode] = ::holo_nvme::nvm::command::CommandsAndEffectsField::new(#properties);)*
 
                 held
             };
         })
-    }
-}
-
-struct CommandDisable {}
-
-impl CommandDisable {
-    const IDENTIFIER: &'static str = "cmd_disable";
-
-    fn is_attr(attr: &syn::Attribute) -> bool {
-        attr.path().is_ident(Self::IDENTIFIER)
     }
 }
 
@@ -124,17 +111,43 @@ struct CmdAttrs {
 }
 
 impl CmdAttrs {
-    const IDENTIFIER: &'static str = "cmd_attr";
+    const IDENTIFIER: &'static str = "cmd";
 
     fn is_attr(attr: &syn::Attribute) -> bool {
         attr.path().is_ident(Self::IDENTIFIER)
+    }
+
+    fn no_args() -> Self {
+        Self {
+            bits: vec![
+                syn::parse2(
+                    quote! { ::holo_nvme::nvm::command::CommandsAndEffectsBits::SUPPORTED },
+                )
+                .unwrap(),
+            ],
+            cmd_restrictions: None,
+            relaxed_restrictions: None,
+        }
     }
 }
 
 impl Parse for CmdAttrs {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut bits = Vec::new();
-        println!("Starting parsing");
+
+        bits.push(
+            syn::parse2(quote! { ::holo_nvme::nvm::command::CommandsAndEffectsBits::SUPPORTED })
+                .unwrap(),
+        );
+
+        if input.is_empty() {
+            return Ok(Self {
+                bits,
+                cmd_restrictions: None,
+                relaxed_restrictions: None,
+            });
+        }
+
         loop {
             let bit: syn::Path = input.parse()?;
             bits.push(bit);
@@ -227,13 +240,13 @@ mod tests {
     fn parse_cmd_set_with_attrs() {
         let mut csp: CommandSetParser = syn::parse2(quote! {
             enum Foo {
-                #[cmd_attr(CommandsAndEffectsBits::USER_DATA_CHANGE)]
+                #[cmd(CommandsAndEffectsBits::USER_DATA_CHANGE)]
                 One = 1,
-                #[cmd_attr(CommandsAndEffectsBits::USER_DATA_CHANGE | CommandsAndEffectsBits::NAMESPACE_SCOPE)]
+                #[cmd(CommandsAndEffectsBits::USER_DATA_CHANGE | CommandsAndEffectsBits::NAMESPACE_SCOPE)]
                 Two = 2,
-                #[cmd_attr(CommandsAndEffectsBits::SUPPORTED,CommandSubmissionAndExecutionRelaxations::NoRecommendation)]
+                #[cmd(CommandsAndEffectsBits::SUPPORTED,CommandSubmissionAndExecutionRelaxations::NoRecommendation)]
                 Three = 3,
-                #[cmd_attr(CommandsAndEffectsBits::SUPPORTED,CommandSubmissionAndExecutionRelaxations::NoRecommendation, CommandSubmissionAndExecutionRelaxations::NoRecommendation)]
+                #[cmd(CommandsAndEffectsBits::SUPPORTED,CommandSubmissionAndExecutionRelaxations::NoRecommendation, CommandSubmissionAndExecutionRelaxations::NoRecommendation)]
                 Four = 4,
             }
         })
@@ -242,5 +255,40 @@ mod tests {
         csp.cmd_struct_ident = Some(quote::format_ident!("Hello"));
 
         println!("{}", csp.into_token_stream());
+    }
+
+    #[test]
+    fn attr_count_ok() {
+        let mut csp: CommandSetParser = syn::parse2(quote! {
+            enum Foo {
+                #[cmd(CommandsAndEffectsBits::USER_DATA_CHANGE)]
+                One = 1,
+                #[cmd(CommandsAndEffectsBits::USER_DATA_CHANGE | CommandsAndEffectsBits::NAMESPACE_SCOPE)]
+                Two = 2,
+                #[cmd(CommandsAndEffectsBits::SUPPORTED,CommandSubmissionAndExecutionRelaxations::NoRecommendation)]
+                Three = 3,
+                #[cmd(CommandsAndEffectsBits::SUPPORTED,CommandSubmissionAndExecutionRelaxations::NoRecommendation, CommandSubmissionAndExecutionRelaxations::NoRecommendation)]
+                Four = 4,
+            }
+        })
+            .unwrap();
+
+        csp.cmd_struct_ident = Some(quote::format_ident!("Hello"));
+        assert_eq!(csp.attrs.len(), 4);
+    }
+
+    #[test]
+    fn cmd_no_arg() {
+        let mut csp: CommandSetParser = syn::parse2(quote! {
+            enum Foo {
+                #[cmd]
+                One = 1,
+                Two = 2,
+                Three = 3,
+                Four = 4,
+            }
+        })
+        .unwrap();
+        csp.cmd_struct_ident = Some(quote::format_ident!("Hello"));
     }
 }
