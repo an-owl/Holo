@@ -3,6 +3,9 @@ name = "holo-nvme"
 version = "0.1.0"
 edition = "2024"
 
+[workspace]
+members = ["holo-macros"]
+
 [dependencies]
 anyhow = "1.0.102"
 bitflags = "2.13.0"
@@ -16,6 +19,7 @@ tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 serde = { version = "1.0.228", features = ["derive"] }
 zerocopy = { version = "0.8", features = ["derive"] }
+holo-macros = { path = "holo-macros" }
 
 [dev-dependencies]
 rand = "0.10.1"
