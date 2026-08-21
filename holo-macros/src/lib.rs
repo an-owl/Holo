@@ -2,22 +2,47 @@ use proc_macro::TokenStream;
 use quote::{ToTokens, TokenStreamExt, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
-use syn::{Expr, Ident, ItemEnum, Meta, Token, Variant};
+use syn::{Expr, Ident, ItemEnum, Meta, Token, Variant, Visibility};
 
 #[proc_macro_attribute]
 pub fn command_set(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut cs: CommandSetParser = syn::parse_macro_input!(item as CommandSetParser);
-    let Ok(output_name): Result<Ident, _> = syn::parse(attr) else {
+
+    let Ok(output_name): Result<CommandSetManifest, _> = syn::parse(attr) else {
         return quote! {compile_error!("`command_set` requires a manifest identifier")}.into();
     };
-
     cs.cmd_struct_ident = Some(output_name);
 
     cs.to_token_stream().into()
 }
 
+struct CommandSetManifest {
+    vis: Option<Visibility>,
+    name: Ident,
+}
+
+impl Parse for CommandSetManifest {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        Ok(Self {
+            vis: input.parse().ok(),
+            name: input.parse()?,
+        })
+    }
+}
+
+impl ToTokens for CommandSetManifest {
+    fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
+        let name = &self.name;
+        let vis = &self.vis;
+
+        tokens.append_all(quote! {
+            #vis const #name
+        })
+    }
+}
+
 struct CommandSetParser {
-    cmd_struct_ident: Option<Ident>,
+    cmd_struct_ident: Option<CommandSetManifest>,
     en: ItemEnum,
     attrs: Vec<(usize, CmdAttrs)>,
 }
@@ -84,7 +109,7 @@ impl ToTokens for CommandSetParser {
 
         let empty_manafest_body =
             quote! {[::holo_nvme::nvm::command::CommandsAndEffectsField::empty();256]};
-        let manafest_name = self.cmd_struct_ident.clone().unwrap();
+        let manifest_item = self.cmd_struct_ident.as_ref().unwrap();
 
         let (opcode, properties): (Vec<_>, Vec<_>) = self.attrs.clone().into_iter().unzip();
 
@@ -92,7 +117,7 @@ impl ToTokens for CommandSetParser {
         let properties = properties.iter();
 
         tokens.append_all(quote! {
-            const #manafest_name: [::holo_nvme::nvm::command::CommandsAndEffectsField;256] = {
+            #manifest_item: [::holo_nvme::nvm::command::CommandsAndEffectsField;256] = {
                 let mut held = #empty_manafest_body;
 
                 #(held[#opcode] = ::holo_nvme::nvm::command::CommandsAndEffectsField::new(#properties);)*
@@ -203,7 +228,7 @@ impl ToTokens for CmdAttrs {
 
 #[cfg(test)]
 mod tests {
-    use crate::{CmdAttrs, CommandSetParser};
+    use crate::{CmdAttrs, CommandSetManifest, CommandSetParser};
     use quote::{ToTokens, quote};
 
     #[test]
@@ -217,7 +242,7 @@ mod tests {
         })
         .unwrap();
 
-        csp.cmd_struct_ident = Some(quote::format_ident!("Hello"));
+        csp.cmd_struct_ident = Some(syn::parse2(quote! {Hello}).unwrap());
     }
 
     #[test]
@@ -252,7 +277,7 @@ mod tests {
         })
             .unwrap();
 
-        csp.cmd_struct_ident = Some(quote::format_ident!("Hello"));
+        csp.cmd_struct_ident = Some(syn::parse2(quote! {Hello}).unwrap());
 
         println!("{}", csp.into_token_stream());
     }
@@ -273,7 +298,7 @@ mod tests {
         })
             .unwrap();
 
-        csp.cmd_struct_ident = Some(quote::format_ident!("Hello"));
+        csp.cmd_struct_ident = Some(syn::parse2(quote! {Hello}).unwrap());
         assert_eq!(csp.attrs.len(), 4);
     }
 
@@ -289,6 +314,15 @@ mod tests {
             }
         })
         .unwrap();
-        csp.cmd_struct_ident = Some(quote::format_ident!("Hello"));
+        csp.cmd_struct_ident = Some(syn::parse2(quote! {Hello}).unwrap());
+    }
+
+    #[test]
+    fn parse_manifest_with_visibility() {
+        let t: CommandSetManifest = syn::parse2(quote! {pub Hello}).unwrap();
+        assert!(t.vis.is_some());
+
+        let t: CommandSetManifest = syn::parse2(quote! {pub(crate) Hello}).unwrap();
+        assert!(t.vis.is_some());
     }
 }
