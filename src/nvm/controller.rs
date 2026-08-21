@@ -25,7 +25,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, error, info, instrument, trace, warn};
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
-mod processing;
+pub(crate) mod processing;
 mod properties;
 mod signalling;
 

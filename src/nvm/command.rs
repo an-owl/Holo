@@ -4,6 +4,11 @@ use std::fmt::{Debug, Display, Formatter};
 use std::marker::PhantomData;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
+pub use crate::nvm::controller::processing::admin::log_page::{
+    CommandSubmissionAndExecution, CommandSubmissionAndExecutionRelaxations,
+    CommandsAndEffectsBits, CommandsAndEffectsField,
+};
+
 pub(super) mod admin;
 pub(super) mod fabrics;
 pub(super) mod queue;

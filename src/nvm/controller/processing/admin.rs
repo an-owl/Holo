@@ -5,15 +5,15 @@ use crate::nvm::command::{
 use crate::nvm::controller::processing::CommandProcessor;
 use futures_util::FutureExt;
 use std::sync::Arc;
-use tracing::{debug, error, info, instrument};
-use zerocopy::try_transmute;
+use tracing::{debug, error, info, instrument, warn};
+use zerocopy::{IntoBytes, try_transmute};
 
 mod features;
 mod identify;
-mod log_page;
+pub(crate) mod log_page;
 
 use crate::nvm::controller::processing::admin::features::FeatureId;
-use crate::nvm::controller::processing::admin::log_page::LogPageId;
+use crate::nvm::controller::processing::admin::log_page::{LogPageArgs, LogPageId};
 use crate::nvm::controller::{Admin, Controller};
 use identify::*;
 
@@ -111,7 +111,16 @@ impl AdminCommandProcessor {
             }
 
             crate::nvm::command::admin::AdminCommand::Abort => todo!(),
-            crate::nvm::command::admin::AdminCommand::GetLogPage => todo!(),
+            crate::nvm::command::admin::AdminCommand::GetLogPage => match LogPageArgs::new(&sqe) {
+                Ok(args) => {
+                    let (cs, data) = self.get_log_page(args);
+                    (cs, vec![data])
+                }
+                Err(_) => (
+                    CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                    Vec::new(),
+                ),
+            },
             crate::nvm::command::admin::AdminCommand::SetFeatures => {
                 match FeatureId::try_from_cqe(&sqe) {
                     Some((feature, save)) => {
@@ -177,6 +186,37 @@ impl AdminCommandProcessor {
             crate::nvm::command::admin::AdminCommand::ProgramActivationManagement => todo!(),
             crate::nvm::command::admin::AdminCommand::MemoryRangeSetManagement => todo!(),
             crate::nvm::command::admin::AdminCommand::SanitizeNamespace => todo!(),
+        }
+    }
+
+    fn get_log_page(&self, args: LogPageArgs) -> (CompletionStatus, Box<[u8]>) {
+        match args.log_page {
+            LogPageId::SupportedLogPages => {
+                let mut range = args.range();
+                range.end = range.end.min(log_page::SUPPORTED_PAGES.len());
+                if range != args.range() {
+                    // todo: This causes bullshit writes. Do something about it.
+                    warn!(
+                        "Host requested command overran log page: {}..{}, of 0..{}",
+                        range.start,
+                        range.end,
+                        log_page::SUPPORTED_PAGES.len()
+                    );
+                }
+
+                let mut bytes = Vec::from(&log_page::SUPPORTED_PAGES.as_bytes()[range]);
+                bytes.resize(args.len_bytes(), 0);
+                (CompletionStatus::success(), bytes.into_boxed_slice())
+            }
+
+            LogPageId::ErrorInformation => todo!(),
+            LogPageId::ControllerHealthInformation => todo!(),
+            LogPageId::FirmwareSlotInformation => todo!(),
+            LogPageId::CommandsSupportedEffects => match log_page::get_supported_commands(args) {
+                Ok(data) => (CompletionStatus::success(), data),
+                Err(err) => (err, vec![].into_boxed_slice()),
+            },
+            LogPageId::FeatureIdentifiersSupportedAndEffects => todo!(),
         }
     }
 }
@@ -290,7 +330,6 @@ mod tests {
 
     #[tokio::test]
     async fn set_feature_adv_cmd_retry() {
-        tracing_subscriber::fmt::init();
         let sys = Arc::new(Subsystem {
             controllers: ControllerDynamic::new(),
             fabric: vec![],
@@ -359,5 +398,66 @@ mod tests {
             "Status is {:#x}",
             u16::from_le_bytes(sts.as_bytes().try_into().unwrap())
         );
+    }
+
+    // Note: Only test that log page commands actually work here
+    // Test the individual features in the log_page module
+    #[tokio::test]
+    async fn get_log_page_id_ctl() {
+        let sys = Arc::new(Subsystem {
+            controllers: ControllerDynamic::new(),
+            fabric: vec![],
+        });
+
+        let (cf, que) = signalling::create_fifo();
+
+        let ctl = Arc::new(Controller {
+            id: ControllerId(1),
+            arbiter_running: atomic::AtomicBool::new(false),
+            state: ControllerState::new(),
+            inner: tokio::sync::RwLock::new(ControllerInner {
+                host_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
+                subsys_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
+                host_id: 1,
+                admin_queue: que,
+                io_queue: BTreeMap::new(),
+            }),
+        });
+
+        let (port, host) = MessageOnlyPort::new();
+        let queue = QueueWorker::<Admin> {
+            port: Box::new(port),
+            subsys: sys,
+            controller: Arc::downgrade(&ctl),
+            fabric_state: Default::default(),
+            queue: tokio::sync::Mutex::new(SubmissionQueue::new(64, 0)),
+            data: tokio::sync::Mutex::new(BTreeMap::new()),
+            signal: tokio::sync::Mutex::new(cf),
+            available_commands: Default::default(),
+            cmd_running: TaskManager::new(),
+            outbound_manager: OutboundManager::new(),
+            _phantom: Default::default(),
+        };
+
+        let proc = AdminCommandProcessor(Arc::new(queue));
+
+        let t = proc
+            .run(
+                SubmissionQueueEntry {
+                    header: SqeHeader {
+                        command_opcode: AdminCommand::GetLogPage as u8,
+                        command_options: CommandOptions(0),
+                        command_id: CommandId::new(0),
+                    },
+                    nsid: NamespaceId(0),
+                    dword_2: [0; _],
+                    metadata_ptr: 0,
+                    data_ptr: SglDescriptorRaw::try_read_from_bytes(&[0u8; 16]).unwrap(),
+                    dword_10: [0x0400000, 0, 0, 0, 0, 0],
+                },
+                vec![],
+            )
+            .await
+            .await;
     }
 }

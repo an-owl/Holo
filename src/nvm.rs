@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use tracing::{Level, debug, error, info, instrument, span, trace};
 
-mod command;
+pub mod command;
 mod controller;
 
 pub type MessageSubsystem = Subsystem;

@@ -1,6 +1,6 @@
 use crate::nvm::command::{CompletionQueueEntry, NoHeadPtr, SubmissionQueueEntry};
 
-pub(super) mod admin;
+pub(crate) mod admin;
 
 pub trait CommandProcessor: Send + 'static {
     /// Submit a command to run.

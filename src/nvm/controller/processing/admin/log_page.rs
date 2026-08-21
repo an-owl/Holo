@@ -1,8 +1,9 @@
-use crate::nvm::command::SubmissionQueueEntry;
+use crate::nvm::command::{CompletionStatus, NvmeGenericStatus, SubmissionQueueEntry};
 use bitflags::bitflags;
-use zerocopy::{IntoBytes, TryFromBytes};
+use tracing::{error, warn};
+use zerocopy::{Immutable, IntoBytes, TryFromBytes};
 
-const SUPPORTED_PAGES: [LidSupported; 1024] = {
+pub(super) const SUPPORTED_PAGES: [LidSupported; 1024] = {
     let mut base = [LidSupported::not_supported(); 1024];
     base[LogPageId::SupportedLogPages as usize] = supported_log_page!(SupportedAttrs::SUPPORTED, 0);
     base[LogPageId::ErrorInformation as usize] = supported_log_page!(SupportedAttrs::SUPPORTED, 0);
@@ -69,9 +70,28 @@ impl LogPageArgs {
             command_set_id,
         })
     }
+
+    /// Fetches the number of requested bytes.
+    ///
+    /// Note: this is limited to `0x4000`, because the `LogPageAttrs::LOG_PAGE_EXTENDED_DATA_SUPPORT` is not set.
+    pub(super) const fn len_bytes(&self) -> usize {
+        (((self.num_dwords) & ((1 << 12) - 1)) as usize * 4) + 4 // zero based value must be incremented by one
+    }
+
+    /// Returns the log page data range indicated by self.
+    ///
+    /// If self indicates an index then the range will always be `0..self.len_bytes()`
+    pub(super) const fn range(&self) -> core::ops::Range<usize> {
+        let start = match self.log_page_offset {
+            LogPageOffset::Offset(n) => n as usize,
+            LogPageOffset::Index(_) => 0,
+        };
+
+        start..start + self.len_bytes()
+    }
 }
 
-enum LogPageOffset {
+pub(super) enum LogPageOffset {
     Offset(u64),
     Index(u64),
 }
@@ -87,8 +107,8 @@ impl LogPageOffset {
 }
 
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Default, IntoBytes)]
-struct LidSupported {
+#[derive(Copy, Clone, Debug, Default, IntoBytes, Immutable)]
+pub(super) struct LidSupported {
     log_page_attrs: SupportedAttrs,
     specific_parameter: u16,
 }
@@ -123,7 +143,7 @@ macro_rules! supported_log_page {
 
 use supported_log_page;
 
-#[derive(Copy, Clone, Debug, Default, IntoBytes)]
+#[derive(Copy, Clone, Debug, Default, IntoBytes, Immutable)]
 struct SupportedAttrs(u16);
 
 bitflags! {
@@ -131,6 +151,106 @@ bitflags! {
         const SUPPORTED = 1 << 0;
         const INDEX_OFFSET_SUPPPORTED = 1 << 1;
     }
+}
+
+const COMMAND_SET_LEN: usize = 256 * 4;
+
+pub(super) fn get_supported_commands(
+    log_page_args: LogPageArgs,
+) -> Result<Box<[u8]>, CompletionStatus> {
+    let LogPageOffset::Offset(offset) = log_page_args.log_page_offset else {
+        error!("Invalid OT field");
+        return Err(CompletionStatus::new_simple(
+            NvmeGenericStatus::InvalidFieldInCommand,
+        ));
+    };
+
+    if log_page_args.len_bytes() > 4096 {
+        warn!(
+            "Host requested more data than expected: {:#x}",
+            log_page_args.len_bytes()
+        );
+    }
+    // fixme: Clamp this?, Host can request waay too many bytes to fill up memory;
+    let mut output = Vec::with_capacity(log_page_args.len_bytes().max(4096));
+    let admin = crate::nvm::command::admin::ADMIN_COMMAND_MANIFEST.as_bytes();
+
+    let start_offset = offset as usize;
+    let end_offset = start_offset + log_page_args.len_bytes();
+    let admin_range = start_offset..(end_offset.min(COMMAND_SET_LEN));
+    let io_range = start_offset.max(COMMAND_SET_LEN)
+        ..(end_offset.max(COMMAND_SET_LEN * 2).min(COMMAND_SET_LEN));
+
+    output.extend_from_slice(&admin[admin_range]);
+    output.extend_from_slice(&[0u8; COMMAND_SET_LEN][io_range]);
+
+    // todo: This can be optimised away.
+    output.resize(log_page_args.len_bytes(), 0);
+
+    return Ok(output.into_boxed_slice());
+}
+
+#[repr(transparent)]
+#[derive(Copy, Clone, Debug, Default, IntoBytes, Immutable)]
+pub struct CommandsAndEffectsField(u32);
+
+impl CommandsAndEffectsField {
+    pub const fn new(
+        bits: CommandsAndEffectsBits,
+        cse: CommandSubmissionAndExecution,
+        relaxed: CommandSubmissionAndExecutionRelaxations,
+    ) -> Self {
+        Self(bits.bits() | ((relaxed as u32) << 14) | ((cse as u32) << 16))
+    }
+
+    pub const fn empty() -> Self {
+        Self(0)
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default)]
+pub struct CommandsAndEffectsBits(pub u32);
+
+bitflags! {
+    impl CommandsAndEffectsBits: u32 {
+        /// Command is supported.
+        const SUPPORTED = 1 << 0;
+        /// Indicates that this command can modify user data.
+        // todo: Is this set when creating and destroying namespaces.
+        const USER_DATA_CHANGE = 1 << 1;
+        /// Indicates that this command can modify namespace properties, including a format change.
+        const NAMESPACE_CAPABILITY_CHANGE = 1 << 2;
+        /// Indicates that this command can modify the number of namespaces or capabilities of
+        /// multiple namespaces.
+        // todo: Multiple? Does it have to be multiple? Is it number of NSs *or* multiple NS's properties.
+        const NAMESPACE_INVENTROY_CHANGE = 1 << 3;
+        /// Indicates that this command can change controller properties.
+        const CONTROLLER_CAPABILITY_CHANGE = 1 << 4;
+        const UUID_SELECTION_SUPPORTED = 1 << 19;
+
+        // Scopes
+        const NAMESPACE_SCOPE = 1 << 20;
+        const CONTROLLER_SCOPE = 1 << 21;
+        const NVM_SET_SCOPE = 1 << 22;
+        const ENDURANCE_GROUP_SCOPE = 1 << 23;
+        const DOMAIN_SCOPE = 1 << 24;
+        const NVM_SUBSYSTEM_SCOPE = 1 << 25;
+    }
+}
+
+#[repr(C)]
+pub enum CommandSubmissionAndExecution {
+    NoRestriction = 0,
+    /// Commands should only be submitted when there are no outstanding commands for this namespace.
+    ThisNsRestriction = 1,
+    /// Commands should only be submitted when there are no outstanding commands for any namespace.
+    AllNsRestriction = 2,
+}
+
+#[repr(C)]
+pub enum CommandSubmissionAndExecutionRelaxations {
+    NoRecommendation = 0,
+    AdminCommandForAnyNamespace = 1,
 }
 
 #[cfg(test)]
@@ -150,5 +270,75 @@ mod tests {
         else {
             panic!()
         };
+    }
+
+    #[test]
+    fn cmd_supp_and_effects() {
+        let args = LogPageArgs {
+            log_page: LogPageId::CommandsSupportedEffects,
+            page_param: 0,
+            retain_async_event: false,
+            num_dwords: (COMMAND_SET_LEN / 4) as u32,
+            log_specific_id: 0,
+            log_page_offset: LogPageOffset::Offset(0),
+            uuid_index: 0,
+            command_set_id: 0,
+        };
+
+        let t = get_supported_commands(args).unwrap();
+        t.iter().find(|&&n| n != 0).unwrap();
+        assert_eq!(
+            crate::nvm::command::admin::ADMIN_COMMAND_MANIFEST.as_bytes(),
+            &t[..COMMAND_SET_LEN]
+        );
+        assert_eq!(
+            crate::nvm::command::admin::ADMIN_COMMAND_MANIFEST.as_bytes(),
+            &t[..COMMAND_SET_LEN]
+        )
+    }
+
+    #[test]
+    fn cmd_supp_and_effects_range_ok() {
+        let args = LogPageArgs {
+            log_page: LogPageId::CommandsSupportedEffects,
+            page_param: 0,
+            retain_async_event: false,
+            num_dwords: 0,
+            log_specific_id: 0,
+            log_page_offset: LogPageOffset::Offset(6 * 4),
+            uuid_index: 0,
+            command_set_id: 0,
+        };
+
+        let t = get_supported_commands(args).unwrap();
+        t.iter().find(|&&n| n != 0).unwrap();
+        assert_eq!(&[1, 0, 0, 0], &*t);
+    }
+
+    #[test]
+    fn cmd_supp_and_effects_overflow() {
+        let args = LogPageArgs {
+            log_page: LogPageId::CommandsSupportedEffects,
+            page_param: 0,
+            retain_async_event: false,
+            num_dwords: 0xfff,
+            log_specific_id: 0,
+            log_page_offset: LogPageOffset::Offset(4),
+            uuid_index: 0,
+            command_set_id: 0,
+        };
+
+        let t = get_supported_commands(args).unwrap();
+        assert_eq!(t.len(), 0x4000);
+        assert_eq!(
+            &t[0..COMMAND_SET_LEN - 4],
+            &crate::nvm::command::admin::ADMIN_COMMAND_MANIFEST.as_bytes()[4..]
+        );
+        assert!(
+            t[(COMMAND_SET_LEN - 4)..]
+                .iter()
+                .find(|&&n| n != 0)
+                .is_none()
+        );
     }
 }

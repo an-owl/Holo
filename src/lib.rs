@@ -3,6 +3,8 @@ use std::fmt::Display;
 use tracing::{error, instrument};
 use zerocopy::{Immutable, IntoBytes};
 
+extern crate self as holo_nvme;
+
 pub mod fabric;
 pub mod nvm;
 pub mod sgl;

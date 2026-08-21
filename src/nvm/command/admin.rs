@@ -1,5 +1,6 @@
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
+#[holo_macros::command_set(pub(crate) ADMIN_COMMAND_MANIFEST)]
 #[repr(u8)]
 #[derive(
     Debug,
@@ -17,12 +18,15 @@ use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 pub(crate) enum AdminCommand {
     DeleteIoSubmissionQueue = 0x00,
     CreateIoSubmissionQueue = 0x01,
+    #[cmd]
     GetLogPage = 0x02,
     DeleteIoCompletionQueue = 0x04,
     CreateIoCompletionQueue = 0x05,
+    #[cmd]
     Identify = 0x06,
     Abort = 0x08,
     SetFeatures = 0x9,
+    #[cmd]
     GetFeatures = 0xA,
     AsyncEventReq = 0xc,
     NamespaceManagement = 0xd,
