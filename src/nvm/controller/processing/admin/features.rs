@@ -1,12 +1,11 @@
-use crate::nvm::command::{
-    CompletionStatus, NvmeCommandStatus, NvmeGenericStatus, SubmissionQueueEntry,
-};
+use crate::nvm::command::{CompletionStatus, NvmeCommandStatus, SubmissionQueueEntry};
 use bitflags::{Flags, bitflags};
 use std::sync::atomic::Ordering;
 use tracing::{debug, error, instrument, warn};
 use zerocopy::{Immutable, IntoBytes, TryFromBytes};
 
 #[repr(u8)]
+#[allow(unused)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromBytes)]
 pub(super) enum FeatureId {
     Arbitration = 1,
@@ -301,5 +300,38 @@ pub(super) fn set_features(
         FeatureId::BootPartitionWriteConfig => {
             CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
         }
+    }
+}
+
+pub(super) const FEATURES_MANIFEST: [FeaturesManifestEntry; 256] = {
+    let mut base = [FeaturesManifestEntry::empty(); _];
+
+    base[FeatureId::HostBehaviourSupport as usize] = FeaturesManifestEntry::from_bits_truncate(
+        FeaturesManifestEntry::SUPPORTED.bits()
+            | FeaturesManifestEntry::NAMESPACE_CAPABILITY_CHANGE.bits()
+            | FeaturesManifestEntry::CONTROLLER_SCOPE.bits(),
+    );
+
+    base
+};
+
+#[derive(Copy, Clone, PartialEq, Eq, IntoBytes, Immutable)]
+pub(super) struct FeaturesManifestEntry(u32);
+
+bitflags! {
+    impl FeaturesManifestEntry: u32 {
+        const SUPPORTED = 1 << 0;
+        const USER_DATA_CONTENT_CHANGE = 1 << 1;
+        const NAMESPACE_CAPABILITY_CHANGE = 1 << 2;
+        const NAMESPACE_INVENTORY_CHANGE = 1 << 3;
+        const CONTROLLER_CAPABILITY_CHANGE = 1 << 4;
+        const UUID_SELECTION_SUPPPORTED = 1 << 19;
+        const NAMESPACE_SCOPE = 1 << 20;
+        const CONTROLLER_SCOPE = 1 << 21;
+        const NVM_SET_SCOPE = 1 << 22;
+        const ENDURANCE_GROUP_SCOPE = 1 << 23;
+        const DOMAIN_SCOPE = 1 << 24;
+        const NVM_SUBSYSTEM_SCOPE = 1 << 25;
+        const CONTROLLER_DATA_QUEUE = 1 << 26;
     }
 }

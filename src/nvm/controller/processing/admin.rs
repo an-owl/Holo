@@ -5,7 +5,7 @@ use crate::nvm::command::{
 use crate::nvm::controller::processing::CommandProcessor;
 use futures_util::FutureExt;
 use std::sync::Arc;
-use tracing::{debug, error, info, instrument, warn};
+use tracing::{debug, error, info, instrument, trace, warn};
 use zerocopy::{IntoBytes, try_transmute};
 
 mod features;
@@ -13,8 +13,9 @@ mod identify;
 pub(crate) mod log_page;
 
 use crate::nvm::controller::processing::admin::features::FeatureId;
-use crate::nvm::controller::processing::admin::log_page::{LogPageArgs, LogPageId};
+use crate::nvm::controller::processing::admin::log_page::{LogPageArgs, LogPageId, LogPageOffset};
 use crate::nvm::controller::{Admin, Controller};
+use crate::string::Pstr;
 use identify::*;
 
 #[derive(Clone)]
@@ -190,6 +191,7 @@ impl AdminCommandProcessor {
     }
 
     fn get_log_page(&self, args: LogPageArgs) -> (CompletionStatus, Box<[u8]>) {
+        debug!(args = ?args, "Fetching log page");
         match args.log_page {
             LogPageId::SupportedLogPages => {
                 let mut range = args.range();
@@ -205,18 +207,107 @@ impl AdminCommandProcessor {
                 }
 
                 let mut bytes = Vec::from(&log_page::SUPPORTED_PAGES.as_bytes()[range]);
+                trace!("Returning {} valid bytes", bytes.len());
                 bytes.resize(args.len_bytes(), 0);
                 (CompletionStatus::success(), bytes.into_boxed_slice())
             }
 
-            LogPageId::ErrorInformation => todo!(),
-            LogPageId::ControllerHealthInformation => todo!(),
-            LogPageId::FirmwareSlotInformation => todo!(),
+            LogPageId::ErrorInformation => {
+                warn!("Host requested error log, but I didnt store it.");
+                match args.log_page_offset {
+                    LogPageOffset::Offset(_) => (
+                        CompletionStatus::success(),
+                        vec![0; args.len_bytes()].into_boxed_slice(),
+                    ),
+                    LogPageOffset::Index(0) => (
+                        CompletionStatus::success(),
+                        vec![0; args.len_bytes()].into_boxed_slice(),
+                    ),
+                    LogPageOffset::Index(_) => (
+                        CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                        vec![0; args.len_bytes()].into_boxed_slice(),
+                    ),
+                }
+            }
+            LogPageId::ControllerHealthInformation => {
+                let health = log_page::HealthStatus {
+                    warning: log_page::CriticalWarning::empty(),
+                    composite_temp: 0,
+                    available_spare: 0,
+                    available_spare_threshold: 0,
+                    percentage_used: 0,
+                    endurance_group_warning: log_page::EnduranceGroupWarning::empty(),
+                    _reserved_0: [0; _],
+                    data_units_read: 0,
+                    data_units_written: 0,
+                    host_read_commands: 0,
+                    host_write_commands: 0,
+                    controller_busy_time: 0,
+                    power_cycles: 0,
+                    power_on_hours: 0,
+                    unexpected_power_losses: 0,
+                    data_integrity_errors: 0,
+                    error_log_page_entries: 0,
+                    warning_temp_time: 0,
+                    critical_temp_time: 0,
+                    temp_sensor: [0; _],
+                    therm_mgmt_temp_1_transition_count: 0,
+                    therm_mgmt_temp_2_transition_count: 0,
+                    total_therm_mgmt_temp_1_transition_time: 0,
+                    total_therm_mgmt_temp_2_transition_time: 0,
+                    operational_lifetime_energy_consumed: 0,
+                    interval_power_measurement: 0,
+                    _reserved_1: [0; _],
+                };
+
+                let mut v = Vec::with_capacity(args.len_bytes());
+                let mut range = args.range();
+                let value_len = size_of::<log_page::HealthStatus>();
+                range.start = range.start.min(value_len);
+                range.end = range.end.min(value_len);
+
+                v.extend_from_slice(&health.as_bytes()[range]);
+                trace!("Returning {} valid bytes", v.len());
+                v.resize(args.len_bytes(), 0);
+
+                (CompletionStatus::success(), v.into_boxed_slice())
+            }
+            LogPageId::FirmwareSlotInformation => {
+                let mut revisions = [Pstr::new_from_str(""); 8];
+                revisions[0] = Pstr::new_from_str(env!("CARGO_PKG_VERSION"));
+                let firmware_info = log_page::FirmwareSlotInfo::new(0, 0, revisions);
+
+                let mut v = Vec::with_capacity(args.len_bytes());
+                let mut range = args.range();
+                let value_len = size_of::<log_page::FirmwareSlotInfo>();
+                range.start = range.start.min(value_len);
+                range.end = range.end.min(value_len);
+
+                v.extend_from_slice(&firmware_info.as_bytes()[range]);
+                trace!("Returning {} valid bytes", v.len());
+                v.resize(args.len_bytes(), 0);
+
+                (CompletionStatus::success(), v.into_boxed_slice())
+            }
             LogPageId::CommandsSupportedEffects => match log_page::get_supported_commands(args) {
                 Ok(data) => (CompletionStatus::success(), data),
                 Err(err) => (err, vec![].into_boxed_slice()),
             },
-            LogPageId::FeatureIdentifiersSupportedAndEffects => todo!(),
+            LogPageId::FeatureIdentifiersSupportedAndEffects => {
+                let feature_man = features::FEATURES_MANIFEST.as_bytes();
+
+                let mut v = Vec::with_capacity(args.len_bytes());
+                let mut range = args.range();
+                let value_len = size_of::<log_page::FirmwareSlotInfo>();
+                range.start = range.start.min(value_len);
+                range.end = range.end.min(value_len);
+
+                v.extend_from_slice(&feature_man.as_bytes()[range]);
+                trace!("Returning {} valid bytes", v.len());
+                v.resize(args.len_bytes(), 0);
+
+                (CompletionStatus::success(), v.into_boxed_slice())
+            }
         }
     }
 }

@@ -1,7 +1,7 @@
 use crate::nvm::command::{CompletionStatus, NvmeGenericStatus, SubmissionQueueEntry};
 use bitflags::bitflags;
 use tracing::{error, warn};
-use zerocopy::{Immutable, IntoBytes, TryFromBytes};
+use zerocopy::{Immutable, IntoBytes, TryFromBytes, Unaligned};
 
 pub(super) const SUPPORTED_PAGES: [LidSupported; 1024] = {
     let mut base = [LidSupported::not_supported(); 1024];
@@ -28,6 +28,7 @@ pub(super) enum LogPageId {
     FeatureIdentifiersSupportedAndEffects = 0x12,
 }
 
+#[derive(Copy, Clone, Debug)]
 pub(super) struct LogPageArgs {
     pub(super) log_page: LogPageId,
     pub(super) page_param: u8, // actually 7 bit
@@ -91,6 +92,7 @@ impl LogPageArgs {
     }
 }
 
+#[derive(Copy, Clone, Debug)]
 pub(super) enum LogPageOffset {
     Offset(u64),
     Index(u64),
@@ -253,6 +255,89 @@ pub enum CommandSubmissionAndExecutionRelaxations {
     AdminCommandForAnyNamespace = 1,
 }
 
+#[derive(Copy, Clone, Debug, IntoBytes, Immutable, Unaligned)]
+#[repr(C, packed)]
+pub(super) struct HealthStatus {
+    pub(super) warning: CriticalWarning,
+    pub(super) composite_temp: u16,
+    pub(super) available_spare: u8,
+    pub(super) available_spare_threshold: u8,
+    pub(super) percentage_used: u8,
+    pub(super) endurance_group_warning: EnduranceGroupWarning,
+    pub(super) _reserved_0: [u8; 25],
+    pub(super) data_units_read: u128,
+    pub(super) data_units_written: u128,
+    pub(super) host_read_commands: u128,
+    pub(super) host_write_commands: u128,
+    pub(super) controller_busy_time: u128,
+    pub(super) power_cycles: u128,
+    pub(super) power_on_hours: u128,
+    pub(super) unexpected_power_losses: u128,
+    pub(super) data_integrity_errors: u128,
+    pub(super) error_log_page_entries: u128,
+    pub(super) warning_temp_time: u32,
+    pub(super) critical_temp_time: u32,
+    pub(super) temp_sensor: [u16; 8],
+    pub(super) therm_mgmt_temp_1_transition_count: u32,
+    pub(super) therm_mgmt_temp_2_transition_count: u32,
+    pub(super) total_therm_mgmt_temp_1_transition_time: u32,
+    pub(super) total_therm_mgmt_temp_2_transition_time: u32,
+    pub(super) operational_lifetime_energy_consumed: u64,
+    pub(super) interval_power_measurement: u32,
+    pub(super) _reserved_1: [u8; 268],
+}
+
+#[derive(Copy, Clone, Debug, IntoBytes, Immutable)]
+pub(super) struct CriticalWarning(u8);
+
+#[derive(Copy, Clone, Debug, IntoBytes, Immutable)]
+pub(super) struct EnduranceGroupWarning(u8);
+
+bitflags! {
+    impl CriticalWarning: u8 {
+        const AVAILABLE_SPARE_BELOW_THRESHOLD = 1 << 0;
+        const TEMPERATURE_THRESHOLD = 1 << 1;
+        const NVM_DEGRADED = 1 << 2;
+        const ALL_MEDIA_READ_ONLY = 1 << 3;
+        const VOLATILE_MEMORY_BACKUP_FAILED = 1 << 4;
+        const PERSISTENT_MEMORY_REGION_READ_ONLY = 1 << 5;
+        const INDETERMINATE_PERSONALITY_STATE = 1 << 6;
+    }
+
+    impl EnduranceGroupWarning: u8 {
+        const AVAILABLE_SPARE_BELOW_THRESHOLD = 1 << 0;
+        const DEGRADED_RELIABLITY = 1 << 2;
+        const ENDURANCE_GROUP_READ_ONLY = 1 << 3;
+    }
+}
+
+#[derive(Copy, Clone, IntoBytes, Immutable)]
+pub(super) struct FirmwareSlotInfo {
+    // Low nibble indicates current firmware
+    // High nibble indicates firmware after reset.
+    active_info: u8,
+    firmware_slot: [crate::string::Pstr<8>; 8],
+}
+
+impl FirmwareSlotInfo {
+    pub(super) fn new(current: u8, next: u8, versions: [crate::string::Pstr<8>; 8]) -> Self {
+        assert_ne!(
+            next & 0xf0,
+            0,
+            "Next firmware index invalid {next} must be <8"
+        );
+        assert_ne!(
+            current & 0xf0,
+            0,
+            "Next firmware index invalid {next} must be <8"
+        );
+        Self {
+            active_info: (next << 4) | current,
+            firmware_slot: versions,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,5 +425,10 @@ mod tests {
                 .find(|&&n| n != 0)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn check_health_geom() {
+        assert_eq!(std::mem::size_of::<HealthStatus>(), 512)
     }
 }
