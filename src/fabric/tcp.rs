@@ -16,7 +16,7 @@ use std::io::{IoSlice, IoSliceMut};
 use std::mem::offset_of;
 use std::net::{IpAddr, SocketAddr};
 use std::num::NonZero;
-use std::pin::{Pin, pin};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -24,7 +24,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use toml::Table;
 use tracing::{Instrument, debug, error, info, instrument, span, trace, warn};
-use zerocopy::{IntoBytes, try_transmute};
+use zerocopy::IntoBytes;
 
 mod pdu;
 
@@ -346,7 +346,7 @@ impl TcpPort {
 
     async fn try_request_transfer(&self) -> Option<ReadyToTransfer> {
         let mut hopper = self.data.lock().await;
-        if self.maximum_r2t.load(std::sync::atomic::Ordering::Relaxed) < hopper.outstanding_r2t {
+        if self.maximum_r2t.load(std::sync::atomic::Ordering::Relaxed) >= hopper.outstanding_r2t {
             hopper.request_data()
         } else {
             None
@@ -792,31 +792,27 @@ impl DataHopper {
 
     /// Fetches a [ReadyToTransfer] from one of the internal [StagedData]'s chosen using fair arbitration.
     fn request_data(&mut self) -> Option<ReadyToTransfer> {
-        let end = self.arbiter.checked_sub(1).unwrap_or(0);
         let mut current = self.arbiter;
-        while end != current {
-            match self.staged.get_mut(current) {
-                Some(staged) if staged.is_unused() => {
-                    let Some(rc) = staged.new_request() else {
-                        continue;
-                    };
-                    self.arbiter = current;
-                    return Some(rc);
-                }
-                Some(staged) if !staged.is_unused() => {} // Do nothing
-                None => {
-                    current = 0;
+
+        let mut iter = LoopedIter::new(&mut self.staged, self.arbiter.checked_sub(1).unwrap_or(0));
+        while let Some(staged) = iter.next() {
+            if !staged.is_unused() {
+                let Some(rc) = staged.new_request() else {
                     continue;
-                }
-                _ => unreachable!(),
+                };
+
+                self.arbiter = current;
+                return Some(rc);
+            } else {
+                current += 1;
             }
-            current += 1;
         }
         None
     }
 
     /// Allocates an entry for staging data.
     fn allocate(&mut self, cid: u16, data_len: u32) -> TransferTag {
+        trace!("Allocated Non-capsule data entry for {cid:#x} len: {data_len:#x}");
         match self
             .staged
             .iter_mut()
@@ -848,6 +844,7 @@ impl DataHopper {
     /// On success this *may* return a message indicating, that data has been fully received.
     ///
     /// This **will** task the PDU data.
+    #[instrument(skip_all, level = "trace")]
     fn receive(&mut self, pdu: &mut PduReceiver) -> Result<Option<Message>, BigErrorStatus> {
         let Ok((header, _)): Result<(pdu::H2CData, _), _> =
             zerocopy::TryFromBytes::try_read_from_prefix(&pdu.header)
@@ -862,6 +859,17 @@ impl DataHopper {
             self.outstanding_r2t -= 1;
         }
 
+        {
+            let cid = header.command_capsule_id;
+            let len = header.data_length;
+            let pos = header.data_offset;
+            trace!(
+                "Received data for CID: {cid:#x} with bytes {}..{}",
+                pos,
+                pos + len
+            );
+        }
+
         let staged = &mut self.staged[header.transfer_tag as usize];
         let rc = staged.recv(pdu, &header);
         if rc.is_ok() {
@@ -869,6 +877,33 @@ impl DataHopper {
             let _ = self.map.remove(&staged.command);
         };
         rc
+    }
+}
+
+struct LoopedIter<'a, T> {
+    v: &'a mut [T],
+    start: usize,
+    index: usize,
+}
+
+impl<'a, T> LoopedIter<'a, T> {
+    fn new(v: &'a mut [T], pos: usize) -> Self {
+        Self {
+            v,
+            start: pos,
+            index: pos,
+        }
+    }
+
+    fn next(&mut self) -> Option<&mut T> {
+        let real_pos = self.index.checked_rem(self.v.len()).unwrap_or(0);
+        // If the mod index == the start point, and the index snd start are not equal
+        if (real_pos == self.start) && (self.index != self.start) {
+            return None;
+        }
+        let rc = self.v.get_mut(real_pos)?;
+        self.index = self.index.wrapping_add(1);
+        Some(rc)
     }
 }
 
@@ -924,9 +959,18 @@ impl StagedData {
     ///
     /// All Requests are [Self::DATA_REQUEST_LEN] unless truncated to the actual data length.
     #[must_use]
-    #[instrument(skip(self))]
+    #[instrument(skip(self), level = "trace")]
     fn new_request(&mut self) -> Option<ReadyToTransfer> {
+        trace!("Generating new R2T");
+        trace!("CID: {} - {:?}", self.command, self.tag);
+        trace!("Total len: {}", self.total_len);
+        trace!(
+            "Received {} of {} requested",
+            self.received_len, self.requested
+        );
+
         if self.requested == self.total_len {
+            trace!("Failed: All data requested");
             return None;
         }
 
@@ -943,7 +987,7 @@ impl StagedData {
         Some(rc)
     }
 
-    #[instrument(skip_all, fields(self.command = %self.command))]
+    #[instrument(skip_all, fields(self.command = %self.command), level = "trace")]
     fn recv(
         &mut self,
         pdu: &mut PduReceiver,
@@ -1036,7 +1080,7 @@ mod tests {
             .await
             .unwrap();
 
-        let mut host = TcpStream::connect(SocketAddr::new(
+        let host = TcpStream::connect(SocketAddr::new(
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             ctl_listen.local_addr().unwrap().port(),
         ))
@@ -1046,7 +1090,7 @@ mod tests {
         let t = ctl_listen.accept().await.unwrap();
         let (ctl_stream, ctl_sink) = t.0.into_split();
 
-        let mut port = TcpPort {
+        let port = TcpPort {
             address: t.1,
             stream: tokio::sync::Mutex::new(ctl_stream),
             sink: Arc::new(tokio::sync::Mutex::new(ctl_sink)),
@@ -1088,7 +1132,7 @@ mod tests {
 
     #[tokio::test]
     async fn rx_command() {
-        let (mut port, mut host) = get_test_ports().await;
+        let (port, mut host) = get_test_ports().await;
 
         host.write(include_bytes!("../../tests/packets/tcp-pdu/connect-full"))
             .await
@@ -1114,7 +1158,7 @@ mod tests {
 
     #[tokio::test]
     async fn rx_command_no_data() {
-        let (mut port, mut host) = get_test_ports().await;
+        let (port, mut host) = get_test_ports().await;
 
         host.write(include_bytes!(
             "../../tests/packets/tcp-pdu/command-no-data"
@@ -1159,5 +1203,46 @@ mod tests {
                 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn request_data() {
+        let (port, mut host) = get_test_ports().await;
+        let sgl = crate::sgl::SglDescriptorRaw::new(0, 16, crate::sgl::DescriptorTag::new(5, 0xa));
+        port.receive_data(8, sgl).unwrap();
+
+        let mut v = vec![0u8; 128];
+
+        tokio::spawn(async move { port.receive().await.unwrap() });
+        tokio::time::timeout(Duration::from_millis(50), host.read(&mut v))
+            .await
+            .unwrap()
+            .unwrap();
+
+        v[0] = PDUType::R2T as u8;
+    }
+
+    #[test]
+    fn looped_iter() {
+        let mut n: [_; 32] = std::array::from_fn(|n| n);
+
+        for i in 0..32 {
+            let mut t = LoopedIter::new(&mut n, i);
+            let mut bits = 0u32;
+            while let Some(entry) = t.next() {
+                let bit = 1 << *entry;
+                assert_eq!(bits & bit, 0); // bit not set
+                bits |= bit;
+            }
+            assert_eq!(bits, u32::MAX);
+        }
+    }
+
+    #[test]
+    fn looped_iter_size_zero() {
+        let mut n: [u8; 0] = [];
+
+        let mut t = LoopedIter::new(&mut n, 0);
+        t.next().ok_or(()).unwrap_err();
     }
 }

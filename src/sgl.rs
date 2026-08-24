@@ -24,6 +24,18 @@ impl DescriptorTag {
 }
 
 impl DescriptorTag {
+    /// Constructs a new `DescriptorTag` from raw values.
+    ///
+    /// # Panics
+    ///
+    /// If `typ` or `sub_typ` is greater than `0xf` then this will will panic.
+    pub const fn new(typ: u8, sub_typ: u8) -> DescriptorTag {
+        assert!(sub_typ < 0x10);
+        assert!(typ < 0x10);
+
+        DescriptorTag((typ << 4) | sub_typ)
+    }
+
     pub fn typ(&self) -> u8 {
         self.typ_raw()
     }
@@ -34,6 +46,15 @@ impl DescriptorTag {
 }
 
 impl SglDescriptorRaw {
+    pub const fn new(address: u64, length: u32, tag: DescriptorTag) -> Self {
+        Self {
+            address,
+            length,
+            _reserved: [0; 3],
+            tag,
+        }
+    }
+
     /// Returns the [DescriptorTag] of the `self`.
     pub fn tag(&self) -> DescriptorTag {
         self.tag
