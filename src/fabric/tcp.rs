@@ -567,6 +567,10 @@ impl Port for TcpPort {
         const NON_CAPSULE_DATA: u8 = 0xa;
         const IN_CAPSULE_DATA: u8 = 0x1;
 
+        if sgl.len() == 0 {
+            bail!("SGL requests 0 bytes")
+        }
+
         match sgl.tag().sub_typ() {
             NON_CAPSULE_DATA => {}
             IN_CAPSULE_DATA => debug!("{command:#x} has, in capsule data, ignoring"),

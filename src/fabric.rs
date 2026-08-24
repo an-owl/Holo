@@ -42,6 +42,13 @@ pub trait Port: Send + Sync {
     /// Indicates to the port that it should get ready to receive out-of-capsule command data.
     ///
     /// This data shall be received via the [Self::receive] function.
+    ///
+    /// # Errors
+    ///
+    ///This should return an error when
+    /// - The given [crate::sgl::SglDescriptorRaw] has unsupported tags.
+    /// - The given [crate::sgl::SglDescriptorRaw] indicated a zero length.
+    /// - There is already outstanding data for the requested command.
     fn receive_data(&self, command: u16, count: crate::sgl::SglDescriptorRaw)
     -> anyhow::Result<()>;
 

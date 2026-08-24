@@ -603,7 +603,14 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                 // Only add data entry if the command actually requires command data.
                 if CommandDataDirection::from_u8(sqe.header.command_opcode).inbound() {
                     let cmd_data = if command_data.is_empty() {
-                        vec![]
+                        if sqe.data_ptr.len() == 0 {
+                            // Indicates that the data is *actually* received.
+                            // todo: Definitely need a better way to manage vectored data.
+                            // This allocates memory unnecessarily.
+                            vec![Box::from([])]
+                        } else {
+                            vec![]
+                        }
                     } else {
                         vec![command_data]
                     };
