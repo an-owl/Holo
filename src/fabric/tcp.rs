@@ -31,9 +31,6 @@ mod pdu;
 const TCP_DEFAULT_PORT: u16 = 4420;
 pub const TCP_NAME: &str = "tcp";
 
-/// Default granularity for data buffers.
-const BUFFER_PAGE_SIZE: usize = 1 << 16; // 64KiB
-
 pub struct TcpManager {
     ip_addr: IpAddr,
     ports: tokio::sync::RwLock<Vec<TcpListener>>,
@@ -535,7 +532,7 @@ impl Port for TcpPort {
                         self.send_error(e, header_data).await?;
                         return Ok(Message::FabricError(FabricError::HostShutdown));
                     }
-                    e => todo!("Return PduSequence Error"),
+                    _ => todo!("Return PduSequence Error"),
                 };
             }
         }
@@ -740,16 +737,6 @@ impl PduReceiver {
         Ok(unsafe { this.assume_init() })
     }
 
-    /// Fetches the [PDUType] that `self` contains.
-    ///
-    /// This will never fail, `Self` Ensures that the PDU type is valid.
-    fn header_type(&self) -> PDUType {
-        let Ok(t) = try_transmute!(self.header[0]) else {
-            panic!("Invalid PDU type");
-        };
-        t
-    }
-
     /// Returns the digest fields (if they are present) as `(hdgst,ddgst)`.
     ///
     /// Note: If a digest is present when it is not enabled by the fabric then the fabric should
@@ -803,13 +790,6 @@ impl DataHopper {
         }
     }
 
-    /// Fetches a [ReadyToTransfer] PDU for `cid` which should be sent to the host.
-    fn request_command_data(&mut self, cid: u16) -> Option<ReadyToTransfer> {
-        let tag = self.map.get(&cid).cloned()?;
-        let staged = &mut self.staged[tag];
-        staged.new_request()
-    }
-
     /// Fetches a [ReadyToTransfer] from one of the internal [StagedData]'s chosen using fair arbitration.
     fn request_data(&mut self) -> Option<ReadyToTransfer> {
         let end = self.arbiter.checked_sub(1).unwrap_or(0);
@@ -833,20 +813,6 @@ impl DataHopper {
             current += 1;
         }
         None
-    }
-
-    /// Cleans *trailing* unused staged entries.
-    fn cleanup(&mut self) {
-        let Some((i, _)) = self
-            .staged
-            .iter()
-            .enumerate()
-            .rfind(|(_, staged)| staged.is_unused())
-        else {
-            return;
-        };
-
-        self.staged.truncate(i)
     }
 
     /// Allocates an entry for staging data.
@@ -903,11 +869,6 @@ impl DataHopper {
             let _ = self.map.remove(&staged.command);
         };
         rc
-    }
-
-    fn poison(&mut self, message: Message, cid: u16) {
-        let ttag = self.map.get(&cid).copied().unwrap();
-        self.staged[ttag].poison(message);
     }
 }
 
@@ -1053,21 +1014,6 @@ impl StagedData {
                 Err(BigErrorStatus::DataTransferOutOfRange)
             }
         }
-    }
-
-    /// This fn is used to indicate that a fabric level error has occurred,
-    /// but still requires the data transfer to be completed.
-    ///
-    /// This fn will cause the received data and any future data to be dropped immediately.
-    /// This will also cause this to return `message` when all data has been
-    /// received instead of the "normal" message.
-    ///
-    /// If this has already been poisoned then `message` will be silently dropped.
-    fn poison(&mut self, message: Message) {
-        if self.poisoned.is_none() {
-            self.poisoned = Some(message);
-        };
-        self.data.clear();
     }
 }
 
