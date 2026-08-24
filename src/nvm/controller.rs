@@ -574,8 +574,29 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                     // TCP is the only fabric that is supported currently and,
                     // TCP fabrics commands always deliver data in capsule.
                     // fixme for RDMA
-                    self.try_start_fabrics_command(sqe, command_data, head)
-                        .await;
+                    match sqe.header.command_opcode {
+                        // fabrics
+                        0x7f => {
+                            self.try_start_fabrics_command(sqe, command_data, head)
+                                .await
+                        }
+                        0x18 => {
+                            debug!("Keep alive");
+                            self.outbound_manager
+                                .push(Response::Capsule {
+                                    completion: zerocopy::transmute!(CompletionQueueEntry::new(
+                                        sqe.header.command_id,
+                                        CompletionStatus::success(),
+                                        head,
+                                        0u64
+                                    )),
+                                    data: Vec::new(),
+                                })
+                                .await
+                        }
+
+                        _ => unreachable!("Unexpected immediate command"),
+                    };
                     return Ok(IngestState::Immediate);
                 }
 
