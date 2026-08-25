@@ -1,5 +1,8 @@
-use crate::nvm::command::{CompletionStatus, NvmeCommandStatus, SubmissionQueueEntry};
+use crate::nvm::command::{
+    CompletionStatus, NvmeCommandStatus, NvmeGenericStatus, SubmissionQueueEntry,
+};
 use bitflags::{Flags, bitflags};
+use std::num::NonZeroU32;
 use std::sync::atomic::Ordering;
 use tracing::{debug, error, instrument, warn};
 use zerocopy::{Immutable, IntoBytes, TryFromBytes};
@@ -126,74 +129,64 @@ trait Feature: Sized + IntoBytes + Immutable {
     }
 }
 
-#[instrument(skip(cx, data))]
-pub(super) fn set_features(
+#[instrument(skip(cx, sqe, data))]
+pub(super) async fn set_features(
     cx: &super::AdminCommandProcessor,
+    sqe: &SubmissionQueueEntry,
     feature: FeatureId,
     save: bool,
     data: Vec<Box<[u8]>>,
-) -> CompletionStatus {
+) -> (CompletionStatus, u64) {
     let data_len = data.iter().map(|e| e.len()).sum::<usize>();
     if data_len != 512 {
         warn!("Unexpected SetFeatures data length: {data_len}, expected 512 bytes");
     }
     if save {
         error!("Save bit was set");
-        return CompletionStatus::new_simple(NvmeCommandStatus::FeatureIdentifierNotSavable);
+        return (
+            CompletionStatus::new_simple(NvmeCommandStatus::FeatureIdentifierNotSavable),
+            0,
+        );
     }
 
     debug!("Setting {feature:?}");
     match feature {
-        FeatureId::Arbitration => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::PowerManagement => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::TemperatureThreshold => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::VolatileWriteCache => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
         FeatureId::NumberQueues => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::InterruptCoalescing => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::InterruptVectorConfiguration => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::AsyncEventConfiguration => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::AutonomousPowerStateConfiguration => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::HostMemoryBuffer => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::Timestamp => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::KeepAliveTimer => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::HostControlledThermalManagement => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::NonOperationalPowerStateConfig => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::ReadRecoveryLevelConfig => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::PredictableLatencyModeConfig => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::PredictableLatencyModeWindow => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
+            let Some(ctl) = cx.0.controller.upgrade() else {
+                return (
+                    CompletionStatus::new_simple(NvmeGenericStatus::InternalDeviceError),
+                    0,
+                );
+            };
+
+            let queues_encoded = sqe.dword_10[1];
+            let completion = (queues_encoded as u16) + 1;
+            let submission = ((queues_encoded >> 16) as u16) + 1;
+
+            // 65_535 is max number of queues defined in the NVMe 2.3 spec
+            // Ensures that neither value is above the max
+            if completion.max(submission) >= 65_535 {
+                return (
+                    CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                    0,
+                );
+            }
+
+            let mut l = ctl.inner.write().await;
+            if l.submission_queues.is_some() | l.completion_queues.is_some() {
+                error!("Number of queues has already been set");
+                return (
+                    CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable),
+                    0,
+                );
+            }
+
+            l.completion_queues = Some(NonZeroU32::new(completion as u32).unwrap());
+            l.submission_queues = Some(NonZeroU32::new(completion as u32).unwrap());
+
+            warn!("Number of queues has no effects");
+
+            (CompletionStatus::success(), queues_encoded as u64)
         }
         FeatureId::HostBehaviourSupport => {
             let Some(ctl) = cx.0.controller.upgrade() else {
@@ -212,8 +205,11 @@ pub(super) fn set_features(
                         debug!("{args:?}");
                         let acre = std::mem::take(&mut args.advanced_command_retry_enable);
                         if args.try_close().is_err() {
-                            return CompletionStatus::new_simple(
-                                NvmeCommandStatus::FeatureNotChangeable,
+                            return (
+                                CompletionStatus::new_simple(
+                                    NvmeCommandStatus::FeatureNotChangeable,
+                                ),
+                                0,
                             );
                         }
 
@@ -221,85 +217,26 @@ pub(super) fn set_features(
                             .advanced_command_retry
                             .store(acre, Ordering::Relaxed);
 
-                        CompletionStatus::success()
+                        (CompletionStatus::success(), 0)
                     } else {
                         error!("Args not sane, returning error");
-                        CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
+                        (
+                            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable),
+                            0,
+                        )
                     }
                 }
 
-                Err(_) => CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable),
+                Err(_) => (
+                    CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable),
+                    0,
+                ),
             }
         }
-        FeatureId::SanitizeConfig => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::EnduranceGroupEventConfiguration => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::IoCommandSetProfile => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::SpinupControl => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::PowerLossSignalling => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::FlexableDataPlacement => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::FlexableDataPlacementEvents => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::NamespaceAdminLabel => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::ControllerDataQueue => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::ConfigurableDevicePersonality => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::PowerLimit => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::PowerThreshold => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::PowerMeasurement => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::EmbeddedManagementControllerAddress => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::HostManagementAgentAddress => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::EnhancedControllerMetadata => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::NamespaceMetadata => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::SoftwareProgressMarker => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::HostIdentifier => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::ReservationNotificationMask => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::ReservationPersistence => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::NamespaceWriteProtectionConfig => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
-        FeatureId::BootPartitionWriteConfig => {
-            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable)
-        }
+        _ => (
+            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable),
+            0,
+        ),
     }
 }
 

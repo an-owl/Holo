@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Formatter;
 use std::marker::PhantomData;
 use std::mem::offset_of;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::pin::{Pin, pin};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak, atomic};
@@ -50,6 +50,8 @@ impl Controller {
                 host_id: 0,
                 admin_queue: signalling::QueueFifo::unbound(),
                 io_queue: BTreeMap::new(),
+                submission_queues: None,
+                completion_queues: None,
             }),
         }
     }
@@ -209,6 +211,9 @@ struct ControllerInner {
 
     admin_queue: signalling::QueueFifo,
     io_queue: BTreeMap<u16, signalling::QueueFifo>,
+
+    submission_queues: Option<NonZeroU32>,
+    completion_queues: Option<NonZeroU32>,
 }
 
 #[repr(transparent)]
@@ -461,7 +466,7 @@ impl QueueWorker<Unbound> {
                 error!("Unexpected message");
                 todo!()
             }
-            Err(_) => todo!(),
+            Err(e) => todo!(),
         }
     }
 }
@@ -1151,7 +1156,10 @@ mod tests {
                 let Response::Capsule {
                     completion: [t, ..],
                     ..
-                } = host.receive().await;
+                } = host.receive().await
+                else {
+                    panic!()
+                };
                 assert_eq!(i, t);
             }
         })
@@ -1216,7 +1224,9 @@ mod tests {
             .await
             .unwrap();
 
-        let Response::Capsule { completion, .. } = connect_resp;
+        let Response::Capsule { completion, .. } = connect_resp else {
+            panic!()
+        };
         assert_eq!(
             u16::from_le_bytes((&completion[2..4]).try_into().unwrap()),
             0
@@ -1231,12 +1241,17 @@ mod tests {
         let Response::Capsule { completion, .. } =
             timeout(Duration::from_millis(50), host.receive())
                 .await
-                .unwrap();
+                .unwrap()
+        else {
+            panic!()
+        };
 
         let properties = u64::from_le_bytes(completion[0..8].try_into().unwrap());
         assert_eq!(0x8000820ff010000, properties);
 
-        let Response::Capsule { completion, .. } = connect_resp;
+        let Response::Capsule { completion, .. } = connect_resp else {
+            panic!()
+        };
         assert_eq!(
             u16::from_le_bytes((&completion[14..16]).try_into().unwrap()),
             0
@@ -1266,7 +1281,10 @@ mod tests {
         let Response::Capsule { completion, .. } =
             timeout(Duration::from_millis(50), host.receive())
                 .await
-                .unwrap();
+                .unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(
             u16::from_le_bytes(completion[14..16].try_into().unwrap()),
             0
@@ -1289,7 +1307,10 @@ mod tests {
         let Response::Capsule { completion, .. } =
             timeout(Duration::from_millis(50), host.receive())
                 .await
-                .unwrap();
+                .unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(
             u16::from_le_bytes(completion[14..16].try_into().unwrap()),
             0
@@ -1298,7 +1319,10 @@ mod tests {
         let Response::Capsule { completion, .. } =
             timeout(Duration::from_millis(50), host.receive())
                 .await
-                .unwrap();
+                .unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(
             u16::from_le_bytes(completion[14..16].try_into().unwrap()),
             0
@@ -1330,7 +1354,10 @@ mod tests {
         let Response::Capsule { completion, .. } =
             timeout(Duration::from_millis(50), host.receive())
                 .await
-                .unwrap();
+                .unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(
             u16::from_le_bytes(completion[14..16].try_into().unwrap()),
             0
@@ -1345,7 +1372,10 @@ mod tests {
         let Response::Capsule { completion, .. } =
             timeout(Duration::from_millis(50), host.receive())
                 .await
-                .unwrap();
+                .unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(completion[14..16], [0, 0]);
 
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1359,7 +1389,10 @@ mod tests {
         let Response::Capsule { completion, .. } =
             timeout(Duration::from_millis(50), host.receive())
                 .await
-                .unwrap();
+                .unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(
             u64::from_le_bytes(completion[0..8].try_into().unwrap()) & 1,
             1
@@ -1385,6 +1418,8 @@ mod tests {
                 host_id: 1,
                 admin_queue: que,
                 io_queue: BTreeMap::new(),
+                submission_queues: None,
+                completion_queues: None,
             }),
         });
 
@@ -1418,6 +1453,7 @@ mod tests {
                 assert_eq!(completion[14..16], [0, 0]);
                 assert_eq!(data.len(), 1);
             }
+            _ => panic!(),
         }
     }
 }

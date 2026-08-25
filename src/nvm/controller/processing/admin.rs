@@ -28,6 +28,7 @@ impl AdminCommandProcessor {
 
     #[instrument(skip_all)]
     async fn identify(
+        &self,
         args: IdentifyArgs,
         ctl: Arc<Controller>,
     ) -> (CompletionStatus, Vec<Box<[u8]>>) {
@@ -76,7 +77,7 @@ impl AdminCommandProcessor {
         &self,
         sqe: SubmissionQueueEntry,
         data: Vec<Box<[u8]>>,
-    ) -> (CompletionStatus, Vec<Box<[u8]>>) {
+    ) -> (CompletionStatus, u64, Vec<Box<[u8]>>) {
         info!("Executing command id {}", sqe.header.command_id);
 
         let Ok(opcode): Result<crate::nvm::command::admin::AdminCommand, _> =
@@ -84,6 +85,7 @@ impl AdminCommandProcessor {
         else {
             return (
                 CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                0,
                 Vec::new(),
             );
         };
@@ -99,12 +101,14 @@ impl AdminCommandProcessor {
                             panic!()
                         };
 
-                        Self::identify(args, id_cx).await
+                        let (c, d) = self.identify(args, id_cx).await;
+                        (c, 0, d)
                     }
                     Err(err) => {
                         error!("Invalid field for identify args: offset={:#x}", err);
                         (
                             CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                            0,
                             Vec::new(),
                         )
                     }
@@ -115,21 +119,23 @@ impl AdminCommandProcessor {
             crate::nvm::command::admin::AdminCommand::GetLogPage => match LogPageArgs::new(&sqe) {
                 Ok(args) => {
                     let (cs, data) = self.get_log_page(args);
-                    (cs, vec![data])
+                    (cs, 0, vec![data])
                 }
                 Err(_) => (
                     CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                    0,
                     Vec::new(),
                 ),
             },
             crate::nvm::command::admin::AdminCommand::SetFeatures => {
                 match FeatureId::try_from_cqe(&sqe) {
                     Some((feature, save)) => {
-                        let c = features::set_features(self, feature, save, data);
-                        (c, Vec::new())
+                        let (c, n) = features::set_features(self, &sqe, feature, save, data).await;
+                        (c, n, Vec::new())
                     }
                     None => (
                         CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable),
+                        0,
                         Vec::new(),
                     ),
                 }
@@ -322,9 +328,9 @@ impl CommandProcessor for AdminCommandProcessor {
         let c = self.clone();
         async move {
             c.run_command(sqe.clone(), data)
-                .map(|(c, d)| {
+                .map(|(c, n, d)| {
                     (
-                        CompletionQueueEntry::new_no_head(sqe.header.command_id, c, 0u64),
+                        CompletionQueueEntry::new_no_head(sqe.header.command_id, c, n),
                         d,
                     )
                 })
@@ -375,6 +381,8 @@ mod tests {
                 host_id: 1,
                 admin_queue: que,
                 io_queue: BTreeMap::new(),
+                submission_queues: None,
+                completion_queues: None,
             }),
         });
 
@@ -438,6 +446,8 @@ mod tests {
                 host_id: 1,
                 admin_queue: que,
                 io_queue: BTreeMap::new(),
+                submission_queues: None,
+                completion_queues: None,
             }),
         });
 
@@ -512,6 +522,8 @@ mod tests {
                 host_id: 1,
                 admin_queue: que,
                 io_queue: BTreeMap::new(),
+                submission_queues: None,
+                completion_queues: None,
             }),
         });
 
