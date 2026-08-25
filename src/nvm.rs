@@ -2,7 +2,7 @@ use crate::fabric::{FabricManagement, Port, locate_fabrics_config};
 use crate::nvm::controller::{ConnectedQueue, Controller, ControllerId};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use tracing::{Level, debug, error, info, instrument, span, trace};
+use tracing::{debug, error, info, instrument, trace};
 
 pub mod command;
 mod controller;
@@ -36,10 +36,12 @@ impl Subsystem {
 
     /// Waits for a port to connect, and spawns a new task to manage the "connect" command.
     async fn connect_management(self: Arc<Self>) {
-        span!(Level::TRACE, "Connect-mgmt");
         loop {
+            // Yield, but that is reserved
+            let mut yeid = true;
             for i in self.fabric.iter() {
                 if let std::task::Poll::Ready(state) = futures_util::poll!(i.connect()) {
+                    yeid = false;
                     match state {
                         Ok(port) => {
                             tokio::spawn(self.clone().run_queue(port));
@@ -48,7 +50,9 @@ impl Subsystem {
                     }
                 }
             }
-            futures_util::pending!();
+            if yeid {
+                futures_util::pending!();
+            }
         }
     }
 
