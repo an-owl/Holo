@@ -350,7 +350,7 @@ impl QueueWorker<Unbound> {
                                         cid,
                                         CompletionStatus::success(),
                                         ptr,
-                                        0u64,
+                                        controller.id.0 as u64,
                                     ),
                                     Vec::new(),
                                 )
