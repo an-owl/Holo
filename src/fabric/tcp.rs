@@ -66,7 +66,6 @@ impl FabricManagement for TcpManager {
                 Ok((socket, port)) => {
                     info!("TCP inbound connection from {}", port);
                     let port = Box::new(TcpPort::new(port, socket)) as Box<dyn Port>;
-                    self.ports.write().await.remove(index);
                     Ok(port)
                 }
                 Err(e) => {
