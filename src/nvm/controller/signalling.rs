@@ -123,8 +123,6 @@ pub(super) enum ControllerMessage {
     /// All commands should be aborted immediately, [`QueueMessage::Idle`]`(true)` should be sent,
     /// and the queue should exit.
     Reset,
-    PowerOff,
-    PowerOffUrgent,
     #[cfg(test)]
     Test,
     #[cfg(test)]

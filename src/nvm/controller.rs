@@ -544,11 +544,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                         panic!("Controller command permit overflow");
                     }
                 }
-                ControllerMessage::Reset
-                | ControllerMessage::PowerOffUrgent
-                | ControllerMessage::PowerOff => {
-                    todo!()
-                }
+                ControllerMessage::Reset => todo!(),
                 #[cfg(test)]
                 ControllerMessage::Test | ControllerMessage::Test2 => unreachable!(),
             }
