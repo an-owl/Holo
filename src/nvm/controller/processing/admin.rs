@@ -1,6 +1,6 @@
 use crate::nvm::command::{
-    CompletionQueueEntry, CompletionStatus, NoHeadPtr, NvmeCommandStatus, NvmeGenericStatus,
-    SubmissionQueueEntry,
+    CompletionQueueEntry, CompletionStatus, NamespaceId, NoHeadPtr, NvmeCommandStatus,
+    NvmeGenericStatus, SubmissionQueueEntry,
 };
 use crate::nvm::controller::processing::CommandProcessor;
 use futures_util::FutureExt;
@@ -31,11 +31,12 @@ impl AdminCommandProcessor {
         &self,
         args: IdentifyArgs,
         ctl: Arc<Controller>,
+        nsid: NamespaceId,
     ) -> (CompletionStatus, Vec<Box<[u8]>>) {
         debug!("{args:?}");
         match args.cns {
             IdentifyPage::Namespace => todo!(),
-            IdentifyPage::Controller => {
+            IdentifyPage::Controller | IdentifyPage::IoCommandIdentifyController => {
                 let ctl_inner = ctl.inner.read().await;
                 let id = Box::new(
                     IdentifyCtl::new(PciId(0, 0), ctl.id, ctl_inner.subsys_nqn.clone()).transmute(),
@@ -44,11 +45,25 @@ impl AdminCommandProcessor {
 
                 (CompletionStatus::success(), vec![id])
             }
-            IdentifyPage::ActiveNamespaceIdList => todo!(),
+            IdentifyPage::ActiveNamespaceIdList => {
+                if nsid.0 >= NamespaceId::BROADCAST.0 - 1 {
+                    error!("Invalid NSID: {}", nsid.0);
+                    return (
+                        CompletionStatus::new_simple(NvmeGenericStatus::InvalidNamespaceOrFormat),
+                        Vec::new(),
+                    );
+                }
+
+                // fixme: This will need to be fixed when I add actual namespaces
+                warn!("No namespaces");
+                (
+                    CompletionStatus::success(),
+                    vec![vec![0u8; size_of::<u16>() * 1024].into_boxed_slice()],
+                )
+            }
             IdentifyPage::NamespaceDescriptorList => todo!(),
             IdentifyPage::NvmSetList => todo!(),
             IdentifyPage::IoCommandIdentifyNamespace => todo!(),
-            IdentifyPage::IoCommandIdentifyController => todo!(),
             IdentifyPage::ActiveNsIdList => todo!(),
             IdentifyPage::IoCommandIdentifyNsStruct => todo!(),
             IdentifyPage::IdNamespaceWithFormat => todo!(),
@@ -101,7 +116,7 @@ impl AdminCommandProcessor {
                             panic!()
                         };
 
-                        let (c, d) = self.identify(args, id_cx).await;
+                        let (c, d) = self.identify(args, id_cx, sqe.nsid).await;
                         (c, 0, d)
                     }
                     Err(err) => {

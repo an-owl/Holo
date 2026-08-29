@@ -140,7 +140,7 @@ impl TransferType {
 pub struct NamespaceId(pub u32);
 
 impl NamespaceId {
-    const BROADCAST: NamespaceId = NamespaceId(0xffffffff);
+    pub(crate) const BROADCAST: NamespaceId = NamespaceId(0xffffffff);
 }
 
 /// Specifies the data to be used for this command when this command uses [TransferType::Prp].
