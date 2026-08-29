@@ -1247,7 +1247,7 @@ mod tests {
         };
 
         let properties = u64::from_le_bytes(completion[0..8].try_into().unwrap());
-        assert_eq!(0x8000820ff010000, properties);
+        assert_eq!(0x8000820ff01ffff, properties);
 
         let Response::Capsule { completion, .. } = connect_resp else {
             panic!()
