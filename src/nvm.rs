@@ -178,8 +178,8 @@ mod tests {
             .boxed()
         }
 
-        fn send(&self, _message: Response) -> BoxFuture<'_, ()> {
-            async { () }.boxed()
+        fn send(&self, _message: Response) -> BoxFuture<'_, Result<(), Response>> {
+            async { Ok(()) }.boxed()
         }
 
         fn receive_data(&self, _command: u16, _sgl: SglDescriptorRaw) -> anyhow::Result<()> {
@@ -250,9 +250,10 @@ mod tests {
             .boxed()
         }
 
-        fn send(&self, message: Response) -> BoxFuture<'_, ()> {
+        fn send(&self, message: Response) -> BoxFuture<'_, Result<(), Response>> {
             async {
                 self.r_queue.send(message).await.ok().unwrap();
+                Ok(())
             }
             .boxed()
         }

@@ -372,7 +372,7 @@ impl TcpPort {
         &self,
         cid: u16,
         success: bool,
-        data: Vec<Box<[u8]>>,
+        data: &Vec<Box<[u8]>>,
     ) -> anyhow::Result<()> {
         let digest_enable = (
             self.header_digest_enable
@@ -402,7 +402,7 @@ impl TcpPort {
             let mut xfer = tinyvec::ArrayVec::from_array_len([DIoSlice::new(&[]); 16], 3);
             let mut count = 0;
 
-            for block in &data {
+            for block in data {
                 if xfer.len() == xfer.capacity() - 1 {
                     debug!("PDU Vec full");
                     break;
@@ -539,7 +539,7 @@ impl Port for TcpPort {
         .boxed()
     }
 
-    fn send(&self, message: Response) -> BoxFuture<'_, ()> {
+    fn send(&self, message: Response) -> BoxFuture<'_, Result<(), Response>> {
         async {
             match message {
                 Response::Capsule { completion, data } => {
@@ -547,15 +547,22 @@ impl Port for TcpPort {
                         unreachable!()
                     };
                     let cid = u16::from_le_bytes(cid_arr);
-                    match self.send_command_data(cid, false, data).await {
+                    match self.send_command_data(cid, false, &data).await {
                         Ok(()) => {}
-                        Err(_) => todo!(),
+                        Err(e) => {
+                            warn!("Failed to send SQE data: {e:?}");
+                            return Err(Response::Capsule { completion, data });
+                        }
                     }
                     // If `send_command_data()` is called with `success == true` then send_cqe must not be called.
                     match self.send_cqe(completion).await {
                         Ok(()) => {}
-                        Err(_) => todo!(),
+                        Err(e) => {
+                            warn!("Failed to send SQE data: {e:?}");
+                            return Err(Response::Capsule { completion, data });
+                        }
                     }
+                    Ok(())
                 }
             }
         }

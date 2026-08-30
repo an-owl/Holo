@@ -296,7 +296,8 @@ impl QueueWorker<Unbound> {
             let opcode = cmd.header.command_opcode;
             let Some(fab_cmd) = FabricsCommand::from_command(cmd) else {
                 error!("Received invalid command opcode {:x}h", opcode);
-                self.port
+                let Ok(_) = self
+                    .port
                     .send(Response::Capsule {
                         completion: zerocopy::transmute!(CompletionQueueEntry::new(
                             cid,
@@ -306,7 +307,10 @@ impl QueueWorker<Unbound> {
                         )),
                         data: vec![],
                     })
-                    .await;
+                    .await
+                else {
+                    return ConnectedQueue::Aborted;
+                };
                 continue;
             };
 
@@ -318,7 +322,8 @@ impl QueueWorker<Unbound> {
                         "Invalid command data, expected one buffer found {}",
                         data.len()
                     );
-                    self.port
+                    let Ok(_) = self
+                        .port
                         .send(Response::Capsule {
                             completion: zerocopy::transmute!(CompletionQueueEntry::new(
                                 cid,
@@ -330,7 +335,10 @@ impl QueueWorker<Unbound> {
                             )),
                             data: vec![],
                         })
-                        .await;
+                        .await
+                    else {
+                        return ConnectedQueue::Aborted;
+                    };
                     continue;
                 } else {
                     let Some(data) = data.pop() else {
@@ -353,7 +361,8 @@ impl QueueWorker<Unbound> {
                     );
 
                     let Some(subsys_nqn) = NvmeQualifiedName::new(&data.subsys_nqn) else {
-                        self.port
+                        let Ok(_) = self
+                            .port
                             .send(Response::Capsule {
                                 completion: zerocopy::transmute!(CompletionQueueEntry::new(
                                     cid,
@@ -369,11 +378,15 @@ impl QueueWorker<Unbound> {
                                 )),
                                 data: vec![],
                             })
-                            .await;
+                            .await
+                        else {
+                            return ConnectedQueue::Aborted;
+                        };
                         continue;
                     };
                     let Some(host_nqn) = NvmeQualifiedName::new(&data.host_nqn) else {
-                        self.port
+                        let Ok(_) = self
+                            .port
                             .send(Response::Capsule {
                                 completion: zerocopy::transmute!(CompletionQueueEntry::new(
                                     cid,
@@ -387,7 +400,10 @@ impl QueueWorker<Unbound> {
                                 )),
                                 data: vec![],
                             })
-                            .await;
+                            .await
+                        else {
+                            return ConnectedQueue::Aborted;
+                        };
                         continue;
                     };
                     let host_id = u128::from_le_bytes(data.host_id);
@@ -408,7 +424,8 @@ impl QueueWorker<Unbound> {
                                     .configure_admin_queue(host_nqn, host_id, subsys_nqn, que)
                                     .await
                                 else {
-                                    self.port
+                                    let Ok(_) = self
+                                        .port
                                         .send(Response::Capsule {
                                             completion: zerocopy::transmute!(
                                                 CompletionQueueEntry::new(
@@ -422,7 +439,10 @@ impl QueueWorker<Unbound> {
                                             ),
                                             data: vec![],
                                         })
-                                        .await;
+                                        .await
+                                    else {
+                                        return ConnectedQueue::Aborted;
+                                    };
                                     continue;
                                 };
 
@@ -454,7 +474,8 @@ impl QueueWorker<Unbound> {
                                 return ConnectedQueue::Admin(this);
                             }
                             Err(err) => {
-                                self.port
+                                let Ok(_) = self
+                                    .port
                                     .send(Response::Capsule {
                                         completion: zerocopy::transmute!(
                                             CompletionQueueEntry::new(
@@ -466,7 +487,10 @@ impl QueueWorker<Unbound> {
                                         ),
                                         data: vec![],
                                     })
-                                    .await;
+                                    .await
+                                else {
+                                    return ConnectedQueue::Aborted;
+                                };
                             }
                         },
                         (false, false) => {
@@ -488,7 +512,8 @@ impl QueueWorker<Unbound> {
                                     {
                                         Ok(()) => {}
                                         Err(err) => {
-                                            self.port
+                                            let Ok(_) = self
+                                                .port
                                                 .send(Response::Capsule {
                                                     completion: zerocopy::transmute!(
                                                         CompletionQueueEntry::new(
@@ -500,7 +525,10 @@ impl QueueWorker<Unbound> {
                                                     ),
                                                     data: vec![],
                                                 })
-                                                .await;
+                                                .await
+                                            else {
+                                                return ConnectedQueue::Aborted;
+                                            };
                                         }
                                     }
 
@@ -532,7 +560,8 @@ impl QueueWorker<Unbound> {
                                     return ConnectedQueue::IoQueue(this);
                                 }
                                 Err(e) => {
-                                    self.port
+                                    let Ok(_) = self
+                                        .port
                                         .send(Response::Capsule {
                                             completion: zerocopy::transmute!(
                                                 CompletionQueueEntry::new(
@@ -544,13 +573,17 @@ impl QueueWorker<Unbound> {
                                             ),
                                             data: vec![],
                                         })
-                                        .await;
+                                        .await
+                                    else {
+                                        return ConnectedQueue::Aborted;
+                                    };
                                 }
                             }
                         }
                         (..) => {
                             error!("Host requested invalid controller for the requested queue");
-                            self.port
+                            let Ok(_) = self
+                                .port
                                 .send(Response::Capsule {
                                     completion: zerocopy::transmute!(CompletionQueueEntry::new(
                                         cid,
@@ -565,17 +598,24 @@ impl QueueWorker<Unbound> {
                                     )),
                                     data: vec![],
                                 })
-                                .await;
+                                .await
+                            else {
+                                return ConnectedQueue::Aborted;
+                            };
                         }
                     }
                 }
                 FabricsCommandResult::Complete(c) => {
-                    self.port
+                    let Ok(_) = self
+                        .port
                         .send(Response::Capsule {
                             completion: zerocopy::transmute!(c.set_head_ptr(ptr)),
                             data: vec![],
                         })
-                        .await;
+                        .await
+                    else {
+                        return ConnectedQueue::Aborted;
+                    };
                 }
                 _ => unreachable!(
                     "Fabrics command engine returned result that is not allowed while connecting"
@@ -603,7 +643,9 @@ impl QueueWorker<Unbound> {
                         .insert(sqe.header.command_id, vec![command_data]);
                 }
 
-                self.queue.lock().await.push(sqe).unwrap();
+                let Ok(()) = self.queue.lock().await.push(sqe) else {
+                    panic!("Submission queue overflowed")
+                };
                 Ok(())
             }
 
@@ -1206,14 +1248,25 @@ impl OutboundManager {
 
     /// Submits a single completion to the port.
     ///
-    /// This fn will return `false` when the queue is empty.
+    /// This fn will return `false` when the queue is empty or a response is unable to be sent due
+    /// to a transport error.
     async fn run_one(&self, port: &dyn crate::fabric::Port) -> bool {
         // todo: Ideally I'd like to eliminate the performance overhead of locking the mutex
-        match self.futures.lock().await.pop_front() {
+        let mut l = self.futures.lock().await;
+        match l.pop_front() {
             Some(r) => {
+                drop(l);
                 trace!("Submitting completion");
-                port.send(r).await;
-                true
+                match port.send(r).await {
+                    Ok(()) => true,
+                    Err(e) => {
+                        warn!("Failed to send CQE");
+                        let mut l = self.futures.lock().await;
+                        l.push_front(e);
+                        drop(l);
+                        false
+                    }
+                }
             }
             None => false,
         }
@@ -1311,9 +1364,11 @@ enum Inspected {
 mod tests {
     use super::super::tests::{MessageOnlyPort, TestPort};
     use super::*;
-    use crate::fabric::{Message, Response};
+    use crate::fabric::{Message, PortInformation, Response};
     use crate::nvm::controller::properties::ControllerState;
     use crate::nvm::{ControllerDynamic, Subsystem};
+    use crate::sgl::SglDescriptorRaw;
+    use futures_util::future::BoxFuture;
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::select;
@@ -1631,5 +1686,46 @@ mod tests {
                 assert_eq!(data.len(), 1);
             }
         }
+    }
+
+    struct FailPort;
+
+    impl holo_nvme::fabric::Port for FailPort {
+        fn receive(&self) -> BoxFuture<'_, anyhow::Result<Message>> {
+            async { Ok(Message::FabricError(FabricError::IsShutdown)) }.boxed()
+        }
+
+        fn send(&self, message: Response) -> BoxFuture<'_, Result<(), Response>> {
+            async { Err(message) }.boxed()
+        }
+
+        fn receive_data(&self, _command: u16, _count: SglDescriptorRaw) -> anyhow::Result<()> {
+            unimplemented!()
+        }
+
+        fn disconnect(self) -> BoxFuture<'static, anyhow::Result<()>> {
+            unimplemented!()
+        }
+
+        fn port_info(&self) -> PortInformation {
+            unimplemented!()
+        }
+    }
+
+    #[tokio::test]
+    async fn send_fail() {
+        let obm = OutboundManager::new();
+        obm.push(Response::Capsule {
+            completion: [0; _],
+            data: vec![],
+        })
+        .await;
+
+        let port = FailPort;
+        obm.run(&port).await;
+
+        let t = obm.futures.lock().await;
+        assert_eq!(t.len(), 1);
+        return;
     }
 }

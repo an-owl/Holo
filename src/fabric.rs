@@ -36,8 +36,10 @@ pub trait Port: Send + Sync {
 
     /// Send a message to the host.
     ///
-    /// Errors must be handled internally and signaled to the controller via [Port::receive]
-    fn send(&self, message: Response) -> BoxFuture<'_, ()>;
+    /// If an error occurs while sending a capsule the capsule that causes the capsule to be unable
+    /// to be sent completely, then the response must be returned to the caller and a [FabricError]
+    /// should be queued to be passed to [Port::receive].
+    fn send(&self, message: Response) -> BoxFuture<'_, Result<(), Response>>;
 
     /// Indicates to the port that it should get ready to receive out-of-capsule command data.
     ///
