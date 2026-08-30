@@ -1361,10 +1361,7 @@ mod tests {
                 let Response::Capsule {
                     completion: [t, ..],
                     ..
-                } = host.receive().await
-                else {
-                    panic!()
-                };
+                } = host.receive().await;
                 assert_eq!(i, t);
             }
         })
@@ -1424,14 +1421,12 @@ mod tests {
         let ConnectedQueue::Admin(q) = q.connect().await else {
             panic!()
         };
-        let rt = tokio::spawn(q.run());
+        let _rt = tokio::spawn(q.run());
         let connect_resp = timeout(Duration::from_millis(50), host.receive())
             .await
             .unwrap();
 
-        let Response::Capsule { completion, .. } = connect_resp else {
-            panic!()
-        };
+        let Response::Capsule { completion, .. } = connect_resp;
         assert_eq!(
             u16::from_le_bytes((&completion[2..4]).try_into().unwrap()),
             0
@@ -1446,17 +1441,12 @@ mod tests {
         let Response::Capsule { completion, .. } =
             timeout(Duration::from_millis(50), host.receive())
                 .await
-                .unwrap()
-        else {
-            panic!()
-        };
+                .unwrap();
 
         let properties = u64::from_le_bytes(completion[0..8].try_into().unwrap());
         assert_eq!(0x8000820ff01ffff, properties);
 
-        let Response::Capsule { completion, .. } = connect_resp else {
-            panic!()
-        };
+        let Response::Capsule { completion, .. } = connect_resp;
         assert_eq!(
             u16::from_le_bytes((&completion[14..16]).try_into().unwrap()),
             0
@@ -1486,10 +1476,7 @@ mod tests {
         let Response::Capsule { completion, .. } =
             timeout(Duration::from_millis(50), host.receive())
                 .await
-                .unwrap()
-        else {
-            panic!()
-        };
+                .unwrap();
         assert_eq!(
             u16::from_le_bytes(completion[14..16].try_into().unwrap()),
             0
@@ -1512,10 +1499,7 @@ mod tests {
         let Response::Capsule { completion, .. } =
             timeout(Duration::from_millis(50), host.receive())
                 .await
-                .unwrap()
-        else {
-            panic!()
-        };
+                .unwrap();
         assert_eq!(
             u16::from_le_bytes(completion[14..16].try_into().unwrap()),
             0
@@ -1524,10 +1508,7 @@ mod tests {
         let Response::Capsule { completion, .. } =
             timeout(Duration::from_millis(50), host.receive())
                 .await
-                .unwrap()
-        else {
-            panic!()
-        };
+                .unwrap();
         assert_eq!(
             u16::from_le_bytes(completion[14..16].try_into().unwrap()),
             0
@@ -1554,15 +1535,12 @@ mod tests {
             panic!()
         };
 
-        let rc = tokio::spawn(q.run());
+        let _rc = tokio::spawn(q.run());
 
         let Response::Capsule { completion, .. } =
             timeout(Duration::from_millis(50), host.receive())
                 .await
-                .unwrap()
-        else {
-            panic!()
-        };
+                .unwrap();
         assert_eq!(
             u16::from_le_bytes(completion[14..16].try_into().unwrap()),
             0
@@ -1577,10 +1555,7 @@ mod tests {
         let Response::Capsule { completion, .. } =
             timeout(Duration::from_millis(50), host.receive())
                 .await
-                .unwrap()
-        else {
-            panic!()
-        };
+                .unwrap();
         assert_eq!(completion[14..16], [0, 0]);
 
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1594,10 +1569,7 @@ mod tests {
         let Response::Capsule { completion, .. } =
             timeout(Duration::from_millis(50), host.receive())
                 .await
-                .unwrap()
-        else {
-            panic!()
-        };
+                .unwrap();
         assert_eq!(
             u64::from_le_bytes(completion[0..8].try_into().unwrap()) & 1,
             1
@@ -1658,7 +1630,6 @@ mod tests {
                 assert_eq!(completion[14..16], [0, 0]);
                 assert_eq!(data.len(), 1);
             }
-            _ => panic!(),
         }
     }
 }
