@@ -64,6 +64,7 @@ impl Subsystem {
         match connect {
             ConnectedQueue::Admin(bound) => bound.run().await,
             ConnectedQueue::IoQueue(bound) => bound.run().await,
+            ConnectedQueue::Aborted => return,
         }
     }
 }

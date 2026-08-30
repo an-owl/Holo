@@ -282,23 +282,66 @@ impl QueueWorker<Unbound> {
     #[instrument(skip(self))]
     pub(super) async fn connect(mut self) -> ConnectedQueue {
         loop {
-            self.ingest_connect().await;
+            match self.ingest_connect().await {
+                Ok(()) => {}
+                Err(()) => return ConnectedQueue::Aborted,
+            }
 
             let Some((ptr, cmd, mut data)) = self.pull().await else {
-                todo!()
-            };
-            let Some(fab_cmd) = FabricsCommand::from_command(cmd) else {
-                todo!()
+                trace!("Connect ingested something that was not a command");
+                continue;
             };
 
-            let cid = fab_cmd.cid;
+            let cid = cmd.header.command_id;
+            let opcode = cmd.header.command_opcode;
+            let Some(fab_cmd) = FabricsCommand::from_command(cmd) else {
+                error!("Received invalid command opcode {:x}h", opcode);
+                self.port
+                    .send(Response::Capsule {
+                        completion: zerocopy::transmute!(CompletionQueueEntry::new(
+                            cid,
+                            CompletionStatus::new_simple(NvmeGenericStatus::CommandSequenceError),
+                            ptr,
+                            0u64,
+                        )),
+                        data: vec![],
+                    })
+                    .await;
+                continue;
+            };
 
             let mut l = self.fabric_state.lock().await;
-            // Unwrap: This shouldn't ever have not one argument.
-            // todo: I should probably handle this properly
-            let res = l
-                .process_command(fab_cmd, data.pop().unwrap(), &*self.port)
-                .await;
+
+            let connect_data = {
+                if data.len() != 1 {
+                    error!(
+                        "Invalid command data, expected one buffer found {}",
+                        data.len()
+                    );
+                    self.port
+                        .send(Response::Capsule {
+                            completion: zerocopy::transmute!(CompletionQueueEntry::new(
+                                cid,
+                                CompletionStatus::new_simple(
+                                    NvmeGenericStatus::InvalidFieldInCommand
+                                ),
+                                ptr,
+                                offset_of!(SubmissionQueueEntry, data_ptr) as u64,
+                            )),
+                            data: vec![],
+                        })
+                        .await;
+                    continue;
+                } else {
+                    let Some(data) = data.pop() else {
+                        unreachable!()
+                    };
+                    data
+                }
+            };
+
+            let res = l.process_command(fab_cmd, connect_data, &*self.port).await;
+
             drop(l);
             match res {
                 FabricsCommandResult::Connect(args, data, _) => {
@@ -308,13 +351,81 @@ impl QueueWorker<Unbound> {
                         controller = ?data.controller_id,
                         "Connecting",
                     );
+
+                    let Some(subsys_nqn) = NvmeQualifiedName::new(&data.subsys_nqn) else {
+                        self.port
+                            .send(Response::Capsule {
+                                completion: zerocopy::transmute!(CompletionQueueEntry::new(
+                                    cid,
+                                    CompletionStatus::new_simple(
+                                        FabricsStatus::ConnectInvalidParameters
+                                    ),
+                                    ptr,
+                                    offset_of!(
+                                        crate::nvm::command::fabrics::ConnectData,
+                                        subsys_nqn
+                                    ) as u64
+                                        | 1 << 16
+                                )),
+                                data: vec![],
+                            })
+                            .await;
+                        continue;
+                    };
+                    let Some(host_nqn) = NvmeQualifiedName::new(&data.host_nqn) else {
+                        self.port
+                            .send(Response::Capsule {
+                                completion: zerocopy::transmute!(CompletionQueueEntry::new(
+                                    cid,
+                                    CompletionStatus::new_simple(
+                                        FabricsStatus::ConnectInvalidParameters
+                                    ),
+                                    ptr,
+                                    offset_of!(crate::nvm::command::fabrics::ConnectData, host_nqn)
+                                        as u64
+                                        | 1 << 16
+                                )),
+                                data: vec![],
+                            })
+                            .await;
+                        continue;
+                    };
+                    let host_id = u128::from_le_bytes(data.host_id);
+
                     match (
                         data.controller_id == ControllerId::DYN_ALLOC_CTL,
                         args.queue_id == 0,
                     ) {
                         (true, true) => match self.subsys.controllers.allocate_controller().await {
                             Ok(controller) => {
+                                info!("Using controller {}", controller.id);
+
                                 let (ctl, que) = signalling::create_fifo();
+                                let host_id = u128::from_le_bytes(data.host_id);
+                                debug!("Host: {host_nqn}:{host_id:?}");
+                                debug!("Subsys: {subsys_nqn}");
+                                let Ok(()) = controller
+                                    .configure_admin_queue(host_nqn, host_id, subsys_nqn, que)
+                                    .await
+                                else {
+                                    self.port
+                                        .send(Response::Capsule {
+                                            completion: zerocopy::transmute!(
+                                                CompletionQueueEntry::new(
+                                                    cid,
+                                                    CompletionStatus::new_simple(
+                                                        FabricsStatus::InvalidQueueType
+                                                    ),
+                                                    ptr,
+                                                    0u64,
+                                                )
+                                            ),
+                                            data: vec![],
+                                        })
+                                        .await;
+                                    continue;
+                                };
+
                                 let this = QueueWorker::<Admin> {
                                     port: self.port,
                                     subsys: self.subsys,
@@ -328,23 +439,7 @@ impl QueueWorker<Unbound> {
                                     outbound_manager: self.outbound_manager,
                                     _phantom: PhantomData,
                                 };
-                                info!("Using controller {}", controller.id);
-                                let Some(subsys_nqn) = NvmeQualifiedName::new(&data.subsys_nqn)
-                                else {
-                                    todo!("ConnectInvalidParamaters")
-                                };
-                                let Some(host_nqn) = NvmeQualifiedName::new(&data.host_nqn) else {
-                                    todo!("ConnectInvalidParamaters")
-                                };
-                                let host_id = u128::from_le_bytes(data.host_id);
-                                debug!("Host: {host_nqn}:{host_id:?}");
-                                debug!("Subsys: {subsys_nqn}");
-                                let Ok(()) = controller
-                                    .configure_admin_queue(host_nqn, host_id, subsys_nqn, que)
-                                    .await
-                                else {
-                                    todo!("InvalidQueueId")
-                                };
+
                                 this.send_cqe(
                                     CompletionQueueEntry::new(
                                         cid,
@@ -358,7 +453,21 @@ impl QueueWorker<Unbound> {
                                 this.outbound_manager.run(&*this.port).await;
                                 return ConnectedQueue::Admin(this);
                             }
-                            Err(err) => todo!(),
+                            Err(err) => {
+                                self.port
+                                    .send(Response::Capsule {
+                                        completion: zerocopy::transmute!(
+                                            CompletionQueueEntry::new(
+                                                cid,
+                                                CompletionStatus::new_from_general(err),
+                                                ptr,
+                                                0u64
+                                            )
+                                        ),
+                                        data: vec![],
+                                    })
+                                    .await;
+                            }
                         },
                         (false, false) => {
                             match self
@@ -368,15 +477,33 @@ impl QueueWorker<Unbound> {
                                 .await
                             {
                                 Ok(controller) => {
-                                    let Some(host) = NvmeQualifiedName::new(&data.host_nqn) else {
-                                        todo!()
-                                    };
-                                    let hid = u128::from_le_bytes(data.host_id);
-                                    let Some(subsys) = NvmeQualifiedName::new(&data.subsys_nqn)
-                                    else {
-                                        todo!()
-                                    };
                                     let (ctl, que) = signalling::create_fifo();
+                                    let Some(t) = NonZeroU16::new(args.queue_id) else {
+                                        // This is checked by the match statement
+                                        unreachable!()
+                                    };
+                                    match controller
+                                        .bind_io(host_nqn, host_id, subsys_nqn, t, que)
+                                        .await
+                                    {
+                                        Ok(()) => {}
+                                        Err(err) => {
+                                            self.port
+                                                .send(Response::Capsule {
+                                                    completion: zerocopy::transmute!(
+                                                        CompletionQueueEntry::new(
+                                                            cid,
+                                                            CompletionStatus::new_from_general(err),
+                                                            ptr,
+                                                            0u64,
+                                                        )
+                                                    ),
+                                                    data: vec![],
+                                                })
+                                                .await;
+                                        }
+                                    }
+
                                     let this = QueueWorker::<IoQueue> {
                                         port: self.port,
                                         subsys: self.subsys,
@@ -391,16 +518,6 @@ impl QueueWorker<Unbound> {
                                         _phantom: PhantomData,
                                     };
 
-                                    let Some(t) = NonZeroU16::new(args.queue_id) else {
-                                        todo!()
-                                    };
-
-                                    match controller.bind_io(host, hid, subsys, t, que).await {
-                                        Ok(()) => {}
-                                        Err(err) => {
-                                            todo!()
-                                        }
-                                    }
                                     this.send_cqe(
                                         CompletionQueueEntry::new(
                                             cid,
@@ -414,41 +531,68 @@ impl QueueWorker<Unbound> {
                                     this.outbound_manager.run(&*this.port).await;
                                     return ConnectedQueue::IoQueue(this);
                                 }
-                                Err(e) => todo!(),
+                                Err(e) => {
+                                    self.port
+                                        .send(Response::Capsule {
+                                            completion: zerocopy::transmute!(
+                                                CompletionQueueEntry::new(
+                                                    cid,
+                                                    CompletionStatus::new_from_general(e),
+                                                    ptr,
+                                                    0u64,
+                                                )
+                                            ),
+                                            data: vec![],
+                                        })
+                                        .await;
+                                }
                             }
                         }
-                        (false, true) => {
-                            error!(
-                                "Host attempted to connect to admin queue but did not request {:?}",
-                                ControllerId::DYN_ALLOC_CTL
-                            );
-                            todo!()
-                        }
-                        (true, false) => {
-                            error!(
-                                "Host attempted to allocate new controller but requested IO queue"
-                            );
-                            todo!()
+                        (..) => {
+                            error!("Host requested invalid controller for the requested queue");
+                            self.port
+                                .send(Response::Capsule {
+                                    completion: zerocopy::transmute!(CompletionQueueEntry::new(
+                                        cid,
+                                        CompletionStatus::new_simple(
+                                            FabricsStatus::ConnectInvalidParameters
+                                        ),
+                                        ptr,
+                                        (offset_of!(
+                                            crate::nvm::command::fabrics::ConnectCommandArgs,
+                                            queue_id
+                                        ) + 40) as u64
+                                    )),
+                                    data: vec![],
+                                })
+                                .await;
                         }
                     }
                 }
-                FabricsCommandResult::Complete(_) => {}
-                _ => todo!("Unexpected command"),
+                FabricsCommandResult::Complete(c) => {
+                    self.port
+                        .send(Response::Capsule {
+                            completion: zerocopy::transmute!(c.set_head_ptr(ptr)),
+                            data: vec![],
+                        })
+                        .await;
+                }
+                _ => unreachable!(
+                    "Fabrics command engine returned result that is not allowed while connecting"
+                ),
             }
         }
     }
 
     /// Ingests a single capsule, expecting that the capsule describes a connect command.
     /// This will always return the SQE and associated data.
-    async fn ingest_connect(&self) {
+    async fn ingest_connect(&self) -> Result<(), ()> {
         match self.port.receive().await {
             Ok(Message::Capsule {
                 command,
                 command_data,
             }) => {
-                let Ok(sqe) = SubmissionQueueEntry::try_read_from_bytes(&command) else {
-                    todo!()
-                };
+                let sqe: SubmissionQueueEntry = zerocopy::transmute!(command);
                 // Unwrap: The queue should only contain **this** SQE
                 if command_data.is_empty() {
                     self.data.lock().await.insert(sqe.header.command_id, vec![]);
@@ -460,13 +604,18 @@ impl QueueWorker<Unbound> {
                 }
 
                 self.queue.lock().await.push(sqe).unwrap();
+                Ok(())
             }
 
-            Ok(_) => {
-                error!("Unexpected message");
-                todo!()
-            }
-            Err(e) => todo!(),
+            Ok(Message::FabricError(e)) => match e {
+                FabricError::IsShutdown => Err(()),
+                FabricError::Shutdown | FabricError::HostShutdown => {
+                    todo!("Port error, but shutdown is not supported yet")
+                }
+            },
+
+            Ok(_) => unreachable!("Unexpected message - The port should've thrown an error"),
+            Err(_) => unreachable!("Unexpected error, should've been given as `Message`"),
         }
     }
 }
@@ -476,7 +625,6 @@ impl<Q> QueueWorker<Q> {
     /// Returns the queue head pointer and command data.
     /// If there is no command data then the data vector will be empty.
     async fn pull(&mut self) -> Option<(u16, SubmissionQueueEntry, Vec<Box<[u8]>>)> {
-        // Fixme: this needs to check that the data has actually been fetched.
         let (sqe, ptr) = self.queue.lock().await.pop()?;
         let cid = sqe.header.command_id;
 
@@ -565,9 +713,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                 command,
                 command_data,
             }) => {
-                let Ok(sqe) = SubmissionQueueEntry::try_read_from_bytes(&command) else {
-                    todo!()
-                };
+                let sqe: SubmissionQueueEntry = zerocopy::transmute!(command);
 
                 if Q::immediate(&sqe) {
                     let head = self.queue.lock().await.skip_cmd();
@@ -621,12 +767,41 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                         .await
                         .insert(sqe.header.command_id, cmd_data)
                     else {
-                        todo!()
+                        error!("Host submitted duplicate command ID to queue, returning error");
+                        let ptr = self.queue.lock().await.skip_cmd();
+                        self.outbound_manager
+                            .push(Response::Capsule {
+                                completion: zerocopy::transmute!(CompletionQueueEntry::new(
+                                    sqe.header.command_id,
+                                    CompletionStatus::new_simple(
+                                        NvmeGenericStatus::CommandIdConflict
+                                    ),
+                                    ptr,
+                                    0u64,
+                                )),
+                                data: vec![],
+                            })
+                            .await;
+                        return Ok(IngestState::None);
                     };
                 }
 
-                let Ok(()) = self.queue.lock().await.push(sqe) else {
-                    todo!("I'm not sure what error this is")
+                let mut q = self.queue.lock().await;
+                let Ok(()) = q.push(sqe.clone()) else {
+                    error!("Queue overflow, returning \"internal error\"");
+
+                    self.outbound_manager
+                        .push(Response::Capsule {
+                            completion: zerocopy::transmute!(CompletionQueueEntry::new(
+                                sqe.header.command_id,
+                                CompletionStatus::new_simple(NvmeGenericStatus::CommandIdConflict),
+                                q.skip_cmd(),
+                                0u64
+                            )),
+                            data: vec![],
+                        })
+                        .await;
+                    return Ok(IngestState::None);
                 };
 
                 Ok(IngestState::TryStart)
@@ -643,7 +818,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
             }
             Err(e) => {
                 error!("Port returned {e}");
-                return Err(FabricError::IsShutdown);
+                Err(FabricError::IsShutdown)
             }
         }
     }
@@ -675,7 +850,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
             Ok(IngestState::Immediate) => {
                 try_start = false;
             }
-            Err(e) => {
+            Err(_) => {
                 todo!()
             }
         }
@@ -745,12 +920,34 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                                 .state()
                                 .contains(super::command::queue::EntryState::FETCHED_DATA)
                         {
-                            let Ok(()) = self
-                                .port
-                                .receive_data(sqe.header.command_id.raw(), sqe.data_ptr)
-                            else {
-                                todo!("Command data error")
-                            };
+                            if sqe.data_ptr.len() > 0 {
+                                let Ok(()) = self
+                                    .port
+                                    .receive_data(sqe.header.command_id.raw(), sqe.data_ptr)
+                                else {
+                                    let Some((sqe, head)) = queue.get(count) else {
+                                        unreachable!()
+                                    };
+                                    self.outbound_manager
+                                        .push(Response::Capsule {
+                                            completion: zerocopy::transmute!(
+                                                CompletionQueueEntry::new(
+                                                    sqe.header.command_id,
+                                                    CompletionStatus::new_simple(
+                                                        NvmeGenericStatus::TransientTransportError
+                                                    ),
+                                                    head,
+                                                    0u64,
+                                                )
+                                            ),
+                                            data: vec![],
+                                        })
+                                        .await;
+                                    // Skip incrementing the count.
+                                    // We need to fetch the same index on the next loop.
+                                    continue;
+                                };
+                            }
                             sqe.fetched_data();
                         }
                     }
@@ -814,9 +1011,20 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
         data: Box<[u8]>,
         head: u16,
     ) {
-        let Some(cmd) = FabricsCommand::from_command(cmd) else {
+        let Some(cmd) = FabricsCommand::from_command(cmd.clone()) else {
             error!("Invalid fabrics command");
-            todo!("Invalid field")
+            self.outbound_manager
+                .push(Response::Capsule {
+                    completion: zerocopy::transmute!(CompletionQueueEntry::new(
+                        cmd.header.command_id,
+                        CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                        head,
+                        0u64,
+                    )),
+                    data: vec![],
+                })
+                .await;
+            return;
         };
 
         self.do_fabrics_command(cmd, data, head).await;
@@ -1077,13 +1285,14 @@ impl Bound for IoQueue {
         sqe.is_fabric_immediate()
     }
 
-    fn get_cmd_processor(q: &Arc<QueueWorker<Self>>) -> Self::CommandProcessor {
+    fn get_cmd_processor(_q: &Arc<QueueWorker<Self>>) -> Self::CommandProcessor {
         todo!()
     }
 }
 pub(super) enum ConnectedQueue {
     Admin(QueueWorker<Admin>),
     IoQueue(QueueWorker<IoQueue>),
+    Aborted,
 }
 
 pub(super) trait Bound: Sized + Sync + Send + 'static {
