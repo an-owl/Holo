@@ -282,6 +282,7 @@ impl QueueWorker<Unbound> {
 
     #[instrument(skip(self))]
     pub(super) async fn connect(mut self) -> ConnectedQueue {
+        use super::command::fabrics::{ConnectErrorLocation, ConnectFail, ConnectionCompletion};
         loop {
             match self.ingest_connect().await {
                 Ok(()) => {}
@@ -371,11 +372,13 @@ impl QueueWorker<Unbound> {
                                         FabricsStatus::ConnectInvalidParameters
                                     ),
                                     ptr,
-                                    offset_of!(
-                                        crate::nvm::command::fabrics::ConnectData,
-                                        subsys_nqn
-                                    ) as u64
-                                        | 1 << 16
+                                    ConnectFail::new(
+                                        offset_of!(
+                                            crate::nvm::command::fabrics::ConnectData,
+                                            subsys_nqn
+                                        ) as u16,
+                                        ConnectErrorLocation::Data
+                                    )
                                 )),
                                 data: vec![],
                             })
@@ -395,9 +398,13 @@ impl QueueWorker<Unbound> {
                                         FabricsStatus::ConnectInvalidParameters
                                     ),
                                     ptr,
-                                    offset_of!(crate::nvm::command::fabrics::ConnectData, host_nqn)
-                                        as u64
-                                        | 1 << 16
+                                    ConnectFail::new(
+                                        offset_of!(
+                                            crate::nvm::command::fabrics::ConnectData,
+                                            host_nqn
+                                        ) as u16,
+                                        ConnectErrorLocation::Data
+                                    )
                                 )),
                                 data: vec![],
                             })
@@ -466,9 +473,7 @@ impl QueueWorker<Unbound> {
                                         cid,
                                         CompletionStatus::success(),
                                         ptr,
-                                        super::command::fabrics::ConnectionCompletion::new(
-                                            controller.id,
-                                        ),
+                                        ConnectionCompletion::new(controller.id),
                                     ),
                                     Vec::new(),
                                 )
@@ -554,9 +559,7 @@ impl QueueWorker<Unbound> {
                                             cid,
                                             CompletionStatus::success(),
                                             ptr,
-                                            super::command::fabrics::ConnectionCompletion::new(
-                                                controller.id,
-                                            ),
+                                            ConnectionCompletion::new(controller.id),
                                         ),
                                         Vec::new(),
                                     )
@@ -596,10 +599,14 @@ impl QueueWorker<Unbound> {
                                             FabricsStatus::ConnectInvalidParameters
                                         ),
                                         ptr,
-                                        (offset_of!(
-                                            crate::nvm::command::fabrics::ConnectCommandArgs,
-                                            queue_id
-                                        ) + 40) as u64
+                                        ConnectFail::new(
+                                            (offset_of!(
+                                                crate::nvm::command::fabrics::ConnectCommandArgs,
+                                                queue_id
+                                            ) + 40)
+                                                as u16,
+                                            ConnectErrorLocation::Args
+                                        )
                                     )),
                                     data: vec![],
                                 })
