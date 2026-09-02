@@ -55,7 +55,10 @@ pub trait Port: Send + Sync {
     -> anyhow::Result<()>;
 
     /// Disconnect the port.
-    fn disconnect(self) -> BoxFuture<'static, anyhow::Result<()>>;
+    ///
+    /// After this is called the port must remain in a shutdown state.
+    /// It may not send or receive any data.
+    fn disconnect(&'_ mut self, error: Box<PortError>) -> BoxFuture<'_, ()>;
 
     /// Returns information about the port
     fn port_info(&self) -> PortInformation;
@@ -83,9 +86,12 @@ pub enum FabricError {
     /// Due to a fatal error the fabric has been shut down.
     IsShutdown,
     /// Due to a fatal error the controller must shut down the fabric.
-    Shutdown,
+    Shutdown(Box<PortError>),
     /// Due to a fatal error the *host* will shut down this fabric.
     HostShutdown,
+    /// Indicates the fabric encountered an error which caused the data transfer to be aborted.
+    /// The controller should complete the command with a "Transient Transport Error"
+    DataError(u16),
 }
 
 impl Display for FabricError {
@@ -97,13 +103,19 @@ impl Display for FabricError {
                     "Fabric encountered an error and has already been shutdown"
                 )
             }
-            FabricError::Shutdown => {
+            FabricError::Shutdown(_) => {
                 write!(f, "The fabric encountered an error and must be shut down")
             }
             FabricError::HostShutdown => {
                 write!(
                     f,
                     "A fabric error occurred and the host must shutdown the fabric"
+                )
+            }
+            FabricError::DataError(cid) => {
+                write!(
+                    f,
+                    "The fabric encountered an error and cannot complete the data transfer for CID:{cid:#x}"
                 )
             }
         }
@@ -123,6 +135,9 @@ pub enum Response {
         data: Vec<Box<[u8]>>,
     },
 }
+
+/// Marker trait for passing error information to [Port::disconnect]
+pub type PortError = dyn std::any::Any + Send + Sync + 'static;
 
 pub trait FabricInit: Sized + 'static {
     /// Initializes the fabric using the "fabrics" table in the configuration file.

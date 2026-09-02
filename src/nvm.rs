@@ -186,7 +186,10 @@ mod tests {
             Ok(())
         }
 
-        fn disconnect(self) -> BoxFuture<'static, anyhow::Result<()>> {
+        fn disconnect(
+            &mut self,
+            _err: Box<holo_nvme::fabric::PortError>,
+        ) -> BoxFuture<'static, ()> {
             unimplemented!()
         }
 
@@ -262,8 +265,11 @@ mod tests {
             Ok(())
         }
 
-        fn disconnect(self) -> BoxFuture<'static, anyhow::Result<()>> {
-            async { Ok(()) }.boxed()
+        fn disconnect(
+            &mut self,
+            _err: Box<holo_nvme::fabric::PortError>,
+        ) -> BoxFuture<'static, ()> {
+            async {}.boxed()
         }
 
         fn port_info(&self) -> PortInformation {

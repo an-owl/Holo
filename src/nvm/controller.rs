@@ -10,6 +10,7 @@ use crate::nvm::command::{
 use crate::nvm::controller::processing::CommandProcessor;
 use crate::nvm::controller::properties::ControllerProperties;
 use crate::nvm::controller::signalling::{ControllerMessage, QueueMessage};
+use crate::sgl::SglDescriptorRaw;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
 use std::collections::{BTreeMap, VecDeque};
@@ -651,8 +652,11 @@ impl QueueWorker<Unbound> {
 
             Ok(Message::FabricError(e)) => match e {
                 FabricError::IsShutdown => Err(()),
-                FabricError::Shutdown | FabricError::HostShutdown => {
+                FabricError::Shutdown(_) | FabricError::HostShutdown => {
                     todo!("Port error, but shutdown is not supported yet")
+                }
+                FabricError::DataError(cid) => {
+                    todo!("Data error occured")
                 }
             },
 
@@ -1360,6 +1364,34 @@ enum Inspected {
     WaitingForData,
 }
 
+struct PortReceiver {
+    port: tokio::sync::RwLock<Box<dyn crate::fabric::Port>>,
+}
+
+impl PortReceiver {
+    fn new(port: Box<dyn crate::fabric::Port>) -> Self {
+        Self {
+            port: tokio::sync::RwLock::new(port),
+        }
+    }
+
+    async fn receive(&self) -> anyhow::Result<Message> {
+        self.port.read().await.receive().await
+    }
+
+    async fn send(&self, message: Response) -> Result<(), Response> {
+        self.port.write().await.send(message).await
+    }
+
+    async fn receive_data(&self, command: CommandId, sgl: SglDescriptorRaw) -> anyhow::Result<()> {
+        self.port.read().await.receive_data(command.raw(), sgl)
+    }
+
+    async fn disconnect(&self, err: Box<holo_nvme::fabric::PortError>) {
+        self.port.write().await.disconnect(err).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{MessageOnlyPort, TestPort};
@@ -1703,7 +1735,10 @@ mod tests {
             unimplemented!()
         }
 
-        fn disconnect(self) -> BoxFuture<'static, anyhow::Result<()>> {
+        fn disconnect(
+            &mut self,
+            _err: Box<holo_nvme::fabric::PortError>,
+        ) -> BoxFuture<'static, ()> {
             unimplemented!()
         }
 

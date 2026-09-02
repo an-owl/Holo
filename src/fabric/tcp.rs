@@ -10,7 +10,7 @@ use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::fmt::Debug;
+use std::fmt::{Debug, Display};
 use std::future::Future;
 use std::io::{IoSlice, IoSliceMut};
 use std::mem::offset_of;
@@ -119,8 +119,8 @@ impl FabricInit for TcpManager {
 
 pub struct TcpPort {
     address: SocketAddr,
-    stream: tokio::sync::Mutex<OwnedReadHalf>,
-    sink: Arc<tokio::sync::Mutex<OwnedWriteHalf>>,
+    stream: tokio::sync::Mutex<Option<OwnedReadHalf>>,
+    sink: Arc<tokio::sync::Mutex<Option<OwnedWriteHalf>>>,
 
     header_digest_enable: std::sync::atomic::AtomicBool,
     data_digest_enable: std::sync::atomic::AtomicBool,
@@ -136,8 +136,8 @@ impl TcpPort {
         let (stream, sink) = stream.into_split();
         Self {
             address,
-            stream: tokio::sync::Mutex::new(stream),
-            sink: Arc::new(tokio::sync::Mutex::new(sink)),
+            stream: tokio::sync::Mutex::new(Some(stream)),
+            sink: Arc::new(tokio::sync::Mutex::new(Some(sink))),
 
             header_digest_enable: std::sync::atomic::AtomicBool::new(false),
             data_digest_enable: std::sync::atomic::AtomicBool::new(false),
@@ -214,12 +214,9 @@ impl TcpPort {
     async fn fabric_connect(&self) -> anyhow::Result<()> {
         let mut ic_buffer = [0u8; pdu::IC_REQ_LEN];
 
-        let _ = self.stream.lock().await.readable().await;
+        let _ = into_nc(self.stream.lock().await.as_ref())?.readable().await;
 
-        match self
-            .stream
-            .lock()
-            .await
+        match into_nc(self.stream.lock().await.as_mut())?
             .try_read_vectored(&mut [IoSliceMut::new(&mut ic_buffer)])
         {
             Ok(pdu::IC_REQ_LEN) => {
@@ -228,7 +225,11 @@ impl TcpPort {
                 let Ok((pdu, _)): Result<(&pdu::PacketDataUnit, _), _> =
                     zerocopy::TryFromBytes::try_ref_from_prefix(ic_buffer.as_ref())
                 else {
-                    todo!("Send close request and throw error")
+                    error!("Failed to cast PDU: Likely unknown PDU type field");
+                    Err(ShutdownPackage::FabricError(
+                        BigErrorStatus::InvalidPduHeaderField(0),
+                        Box::from(ic_buffer),
+                    ))?
                 };
 
                 match pdu.get_header() {
@@ -237,7 +238,14 @@ impl TcpPort {
                         let pfv = req.pdu_format_version;
                         if pfv > pdu::PDU_FORMAT_VERSION {
                             error!("Unknown PDU format version {pfv}");
-                            todo!()
+                            Err(ShutdownPackage::FabricError(
+                                BigErrorStatus::InvalidPduHeaderField(offset_of!(
+                                    pdu::IcResp,
+                                    pdu_format_version
+                                )
+                                    as u32),
+                                Box::from(ic_buffer),
+                            ))?
                         }
 
                         trace!("PDU version {pfv}",);
@@ -254,7 +262,7 @@ impl TcpPort {
 
                         match req.get_alignment() {
                             Ok(v) => self.change_alignment(v),
-                            Err(_) => todo!(),
+                            Err(e) => Err(ShutdownPackage::FabricError(e, Box::from(ic_buffer)))?,
                         };
 
                         let digest = (
@@ -273,23 +281,23 @@ impl TcpPort {
                         self.send_pdu(&mut response, &[]).await?;
                         Ok(())
                     }
-                    Ok(header) => {
-                        let mut error = BigErrorStatus::PduSequenceError.into_term_request(header);
-                        self.send_pdu(&mut error.0, error.1).await?;
-                        bail!("Pdu sequence error");
-                    }
-                    Err(_) => {
-                        debug!("IcReq is invalid; closing fabric");
-                        // Dont send error, no PDU to use.
-                        bail!("Received bad PDU during connection");
+                    Ok(header) => Err(ShutdownPackage::FabricError(
+                        BigErrorStatus::PduSequenceError,
+                        Box::from(header.header_as_bytes()),
+                    ))?,
+                    Err(e) => {
+                        error!("IcReq is invalid");
+                        Err(ShutdownPackage::FabricError(e, Box::from(ic_buffer)))?
                     }
                 }
             }
-            Ok(_n) => {
-                todo!("Invalid format for PDU, throw error")
-            }
-            Err(_e) => {
-                todo!("Transport error: Give up?")
+            Ok(_) => Err(ShutdownPackage::FabricError(
+                BigErrorStatus::InvalidPduHeaderField(0),
+                Box::from(ic_buffer),
+            ))?,
+            Err(e) => {
+                error!("Failed to read from port {e:?}");
+                Err(ShutdownPackage::JustShutdown)?
             }
         }
     }
@@ -321,6 +329,7 @@ impl TcpPort {
     async fn send_data<'a>(&self, mut data: &'a mut [IoSlice<'a>]) -> std::io::Result<()> {
         let sink = self.sink.clone();
         let mut sink = sink.lock().await;
+        let sink = into_nc(sink.as_mut())?;
         while !data.is_empty() {
             let count = sink.write_vectored(data).await?;
             IoSlice::advance_slices(&mut data, count);
@@ -450,6 +459,15 @@ impl TcpPort {
     }
 }
 
+fn into_nc<T>(v: Option<T>) -> Result<T, std::io::Error> {
+    match v {
+        Some(v) => Ok(v),
+        None => Err(<std::io::Error as From<std::io::ErrorKind>>::from(
+            std::io::ErrorKind::NotConnected,
+        )),
+    }
+}
+
 impl Port for TcpPort {
     fn receive(&self) -> BoxFuture<'_, anyhow::Result<Message>> {
         let span = span!(
@@ -459,14 +477,25 @@ impl Port for TcpPort {
         );
         async {
             if !self.is_connected() {
-                self.fabric_connect().await?
+                match self.fabric_connect().await {
+                    Ok(()) => trace!("Fabric connected successfully"),
+                    Err(e) if e.is::<ShutdownPackage>() => {
+                        let Ok(t) = e.downcast::<ShutdownPackage>() else {
+                            unreachable!()
+                        };
+                        return Ok(Message::FabricError(FabricError::Shutdown(Box::new(t))));
+                    }
+                    _ => panic!("Unexpected error when connecting port"),
+                }
             }
 
             loop {
                 self.request_transfer().await?;
-                let mut pdu = PduReceiver::receive(&mut *self.stream.lock().await).await?;
+                let mut port = self.stream.lock().await;
+                let mut pdu = PduReceiver::receive(into_nc(port.as_mut())?).await?;
                 let (hdgst, ddgst) = pdu.get_digest();
 
+                // Check header digest
                 match (
                     self.header_digest_enable
                         .load(std::sync::atomic::Ordering::Relaxed),
@@ -475,11 +504,25 @@ impl Port for TcpPort {
                     (true, Some(gst)) => {
                         let crc = crc_fast::crc32_iscsi(&pdu.header);
                         if crc != u32::from_le_bytes(gst) {
-                            todo!("Digest fail, throw error")
+                            Err(ShutdownPackage::FabricError(
+                                BigErrorStatus::HeaderDigestError(u32::from_le_bytes(gst)),
+                                pdu.err_get_header(),
+                            ))?
                         }
                     }
                     (false, None) => {}
-                    _ => todo!("Invalid digest state, throw error"),
+                    _ => {
+                        return Ok(Message::FabricError(FabricError::Shutdown(Box::new(
+                            ShutdownPackage::FabricError(
+                                BigErrorStatus::InvalidPduHeaderField(offset_of!(
+                                    CommonHeader,
+                                    flags
+                                )
+                                    as u32),
+                                pdu.err_get_header(),
+                            ),
+                        ))));
+                    }
                 }
                 match (
                     self.data_digest_enable
@@ -489,18 +532,39 @@ impl Port for TcpPort {
                     (true, Some(gst)) => {
                         let crc = crc_fast::crc32_iscsi(&pdu.header);
                         if crc != u32::from_le_bytes(gst) {
-                            todo!("Digest fail, poison command")
+                            const DATA_PDU_CID_POS: std::ops::Range<usize> =
+                                offset_of!(pdu::C2HData, command_capsule_id)
+                                    ..offset_of!(pdu::C2HData, command_capsule_id) + 2;
+
+                            return Ok(Message::FabricError(FabricError::DataError(
+                                u16::from_le_bytes(
+                                    (&pdu.header[DATA_PDU_CID_POS]).try_into().unwrap(),
+                                ),
+                            )));
                         }
                     }
                     (false, None) => {}
-                    _ => todo!("Invalid digest state, throw error"),
+                    _ => {
+                        return Ok(Message::FabricError(FabricError::Shutdown(Box::new(
+                            ShutdownPackage::FabricError(
+                                BigErrorStatus::InvalidPduHeaderField(offset_of!(
+                                    CommonHeader,
+                                    flags
+                                )
+                                    as u32),
+                                pdu.err_get_header(),
+                            ),
+                        ))));
+                    }
                 }
 
                 match pdu.header() {
                     Ok(Header::H2cTermReq(term_req)) => {
                         let err = term_req.get_error();
                         error!("Received H2CTermReq: {err:?}");
-                        return Ok(Message::FabricError(FabricError::Shutdown));
+                        return Ok(Message::FabricError(FabricError::Shutdown(Box::new(
+                            ShutdownPackage::JustShutdown,
+                        ))));
                     }
                     Ok(Header::H2cCommand(command)) => {
                         return Ok(Message::Capsule {
@@ -513,10 +577,12 @@ impl Port for TcpPort {
                             return Ok(message);
                         }
                         Ok(None) => continue, // Take no action, wait for more data/context
-                        Err(_) => todo!(),
+                        Err(e) => {
+                            return Ok(Message::FabricError(FabricError::Shutdown(Box::new(
+                                ShutdownPackage::FabricError(e, pdu.err_get_header()),
+                            ))));
+                        }
                     },
-
-                    Ok(Header::KdReq(_)) => todo!("What the hell am I supposed to do with this?"),
 
                     Err(e) => {
                         let Ok((common, _)): Result<(&CommonHeader, _), _> =
@@ -528,10 +594,20 @@ impl Port for TcpPort {
                             &pdu.header[..(common.header_len as usize).min(pdu::IC_REQ_LEN)];
                         error!("Failed to parse PDU header {:?}", common);
                         error!("{:?}", header_data);
-                        self.send_error(e, header_data).await?;
-                        return Ok(Message::FabricError(FabricError::HostShutdown));
+
+                        return Ok(Message::FabricError(FabricError::Shutdown(Box::new(
+                            ShutdownPackage::FabricError(e, pdu.err_get_header()),
+                        ))));
                     }
-                    _ => todo!("Return PduSequence Error"),
+
+                    Ok(Header::KdReq(_)) | _ => {
+                        return Ok(Message::FabricError(FabricError::Shutdown(Box::new(
+                            ShutdownPackage::FabricError(
+                                BigErrorStatus::PduSequenceError,
+                                pdu.err_get_header(),
+                            ),
+                        ))));
+                    }
                 };
             }
         }
@@ -540,7 +616,7 @@ impl Port for TcpPort {
     }
 
     fn send(&self, message: Response) -> BoxFuture<'_, Result<(), Response>> {
-        async {
+        async move {
             match message {
                 Response::Capsule { completion, data } => {
                     let Ok(cid_arr) = completion[12..=13].try_into() else {
@@ -595,8 +671,61 @@ impl Port for TcpPort {
         Ok(())
     }
 
-    fn disconnect(self) -> BoxFuture<'static, anyhow::Result<()>> {
-        todo!()
+    fn disconnect(&'_ mut self, error: Box<super::PortError>) -> BoxFuture<'_, ()> {
+        async move {
+            let data = self.data.get_mut();
+            data.staged.clear();
+            data.staged.shrink_to_fit();
+            data.map.clear();
+
+            let p = error.downcast_ref::<ShutdownPackage>().unwrap();
+
+            match p {
+                ShutdownPackage::FabricError(error, pdu) => {
+                    match self.send_error(*error, pdu).await {
+                        Ok(()) => {}
+                        Err(e) => {
+                            warn!("Failed to send C2HTermReq: {e:?}");
+                            return;
+                        }
+                    };
+                    let mut bucket = [0u8; 128];
+                    let mut port = self.stream.lock().await;
+                    let Some(port_ref) = port.as_mut() else {
+                        return;
+                    };
+
+                    let rc = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                        loop {
+                            match port_ref.read(&mut bucket).await {
+                                Ok(0) => break,
+                                Ok(_) => {
+                                    trace!("Port not closed, retrying");
+                                    continue;
+                                }
+                                Err(e) => {
+                                    warn!("Got {e:?} while attempting to shut down port");
+                                    break;
+                                }
+                            }
+                        }
+                    })
+                    .await;
+
+                    if rc.is_err() {
+                        warn!("Host failed to terminate connection, disconnecting anyway");
+                    }
+
+                    port.take();
+                    self.sink.lock().await.take();
+                }
+                ShutdownPackage::JustShutdown => {
+                    self.sink.lock().await.take();
+                    self.stream.lock().await.take();
+                }
+            }
+        }
+        .boxed()
     }
 
     fn port_info(&self) -> PortInformation {
@@ -728,7 +857,7 @@ impl PduReceiver {
 
         debug_assert_eq!(
             header.pdu_length as usize,
-            dbg!(header_size + (hdgst as usize * 4) + pad_len + data_len + (hdgst as usize * 4)),
+            header_size + (hdgst as usize * 4) + pad_len + data_len + (hdgst as usize * 4),
             "Bad PDU geometry"
         );
         let vector = &mut super::iovec![mut: header_tail, hdgst_buff, pad, &mut data, ddgst_buff];
@@ -776,6 +905,11 @@ impl PduReceiver {
             ));
         };
         raw_pdu.get_header()
+    }
+
+    fn err_get_header(&self) -> Box<[u8]> {
+        let len = (self.header[2] as usize).max(self.header.len());
+        Box::from(&self.header[..len])
     }
 }
 
@@ -1071,6 +1205,20 @@ impl StagedData {
     }
 }
 
+#[derive(Debug, Clone)]
+enum ShutdownPackage {
+    FabricError(BigErrorStatus, Box<[u8]>),
+    JustShutdown,
+}
+
+impl Display for ShutdownPackage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", self)
+    }
+}
+
+impl std::error::Error for ShutdownPackage {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1102,8 +1250,8 @@ mod tests {
 
         let port = TcpPort {
             address: t.1,
-            stream: tokio::sync::Mutex::new(ctl_stream),
-            sink: Arc::new(tokio::sync::Mutex::new(ctl_sink)),
+            stream: tokio::sync::Mutex::new(Some(ctl_stream)),
+            sink: Arc::new(tokio::sync::Mutex::new(Some(ctl_sink))),
             header_digest_enable: false.into(),
             data_digest_enable: false.into(),
             maximum_r2t: 1.into(),
@@ -1254,5 +1402,106 @@ mod tests {
 
         let mut t = LoopedIter::new(&mut n, 0);
         t.next().ok_or(()).unwrap_err();
+    }
+
+    #[tokio::test]
+    async fn connect_fail_e_pdu_seq() {
+        let ctl_listen = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .unwrap();
+
+        let mut host = TcpStream::connect(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            ctl_listen.local_addr().unwrap().port(),
+        ))
+        .await
+        .unwrap();
+
+        let (stream, _) = ctl_listen.accept().await.unwrap();
+        let port = TcpPort::new(ctl_listen.local_addr().unwrap(), stream);
+
+        host.write(include_bytes!(
+            "../../tests/packets/tcp-pdu/bad/icreq-bad-id"
+        ))
+        .await
+        .unwrap();
+
+        let e = port.fabric_connect().await.unwrap_err();
+        let sh = e.downcast::<ShutdownPackage>().unwrap();
+        match sh {
+            ShutdownPackage::FabricError(BigErrorStatus::PduSequenceError, _) => {}
+            _ => panic!("Expected PduSequenceError"),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    // Ignored because it takes 30 seconds
+    async fn port_disconnect_with_host_timeout() {
+        let (mut port, mut host) = get_test_ports().await;
+
+        let fork = tokio::spawn(async move {
+            let mut term_req_raw = [0u8; 24];
+            let pdu = host.read(&mut term_req_raw).await.unwrap();
+
+            let t: pdu::C2HTermReq = zerocopy::try_transmute!(term_req_raw).unwrap();
+
+            assert_eq!(t.get_error(), BigErrorStatus::InvalidPduHeaderField(0));
+            let mut bad_pdu = [0u8; 128];
+            host.read(&mut bad_pdu).await.unwrap(); // Don't check validity, it's not valid
+
+            let mut bucket = [0u8; 1];
+            match host.read(&mut bucket).await {
+                Ok(1) => panic!("Port didnt close"),
+                _ => {} // Might return err, might return EOF, both are valid
+            }
+
+            drop(host)
+        });
+
+        tokio::time::timeout(
+            Duration::from_secs(35),
+            port.disconnect(Box::new(ShutdownPackage::FabricError(
+                BigErrorStatus::InvalidPduHeaderField(0),
+                Box::from(*include_bytes!(
+                    "../../tests/packets/tcp-pdu/bad/icreq-bad-id"
+                )),
+            ))),
+        )
+        .await
+        .unwrap();
+
+        fork.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn port_disconnect() {
+        let (mut port, mut host) = get_test_ports().await;
+
+        let fork = tokio::spawn(async move {
+            let mut term_req_raw = [0u8; 24];
+            let pdu = host.read(&mut term_req_raw).await.unwrap();
+
+            let t: pdu::C2HTermReq = zerocopy::try_transmute!(term_req_raw).unwrap();
+
+            assert_eq!(t.get_error(), BigErrorStatus::InvalidPduHeaderField(0));
+            let mut bad_pdu = [0u8; 128];
+            host.read(&mut bad_pdu).await.unwrap(); // Don't check validity, it's not valid
+            drop(host)
+        });
+
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            port.disconnect(Box::new(ShutdownPackage::FabricError(
+                BigErrorStatus::InvalidPduHeaderField(0),
+                Box::from(*include_bytes!(
+                    "../../tests/packets/tcp-pdu/bad/icreq-bad-id"
+                )),
+            ))),
+        )
+        .await
+        .unwrap();
+
+        fork.await.unwrap();
     }
 }
