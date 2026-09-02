@@ -11,8 +11,6 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes};
 pub(crate) struct FabricsCommand {
     pub(crate) opcode: FabricOpcode,
     pub(crate) cid: CommandId,
-    pub(crate) data_transfer: TransferType,
-    pub(crate) sgl: super::sgl::SglDescriptorRaw,
 
     // bytes `40..`
     command_specific: [u8; 24],
@@ -31,7 +29,8 @@ impl FabricsCommand {
             return None;
         };
 
-        let xfer_ty = match cmd.header.command_options.transfer_type() {
+        // This is not used, because the field is kinda useless
+        match cmd.header.command_options.transfer_type() {
             Ok(r @ TransferType::FabricsNoData | r @ TransferType::FabricsYesData) => r,
             Ok(TransferType::Sgl) => {
                 error!(
@@ -53,8 +52,6 @@ impl FabricsCommand {
         Some(Self {
             opcode,
             cid: cmd.header.command_id,
-            data_transfer: xfer_ty,
-            sgl: cmd.data_ptr,
             command_specific: bytes,
         })
     }
@@ -68,6 +65,7 @@ pub(crate) enum FabricHeaderOpcode {
 
 #[repr(u8)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq, TryFromBytes, KnownLayout, Immutable)]
+#[expect(unused)]
 pub enum FabricOpcode {
     PropertySet = 0x00,
 
@@ -129,30 +127,6 @@ impl FabricsCommandEngine {
         }
     }
 
-    /// Process a command like [Self::process_command] but only commands that can be handled
-    /// synchronously.
-    ///
-    /// If the command is
-    /// - [FabricOpcode::Connect]
-    /// - [FabricOpcode::AuthenticationSend]
-    /// - [FabricOpcode::AuthenticationReceive]
-    /// - [FabricOpcode::Disconnect]
-    ///
-    /// This fn will return `None` and [Self::process_command] must be used instead
-    pub(crate) fn process_cmd_sync(
-        &mut self,
-        cmd: FabricsCommand,
-        _cmd_data: Box<[u8]>,
-    ) -> Option<FabricsCommandResult> {
-        match cmd.opcode {
-            FabricOpcode::Connect
-            | FabricOpcode::AuthenticationSend
-            | FabricOpcode::AuthenticationReceive
-            | FabricOpcode::Disconnect => None,
-            FabricOpcode::PropertyGet | FabricOpcode::PropertySet => Some(self.property(cmd)),
-        }
-    }
-
     async fn connect(
         &mut self,
         cmd: FabricsCommand,
@@ -194,7 +168,7 @@ impl FabricsCommandEngine {
                 // However, this causes a mutable alias.
                 let data = unsafe { Box::from_raw(data_ptr) };
 
-                FabricsCommandResult::Connect(args, data, 1)
+                FabricsCommandResult::Connect(args, data)
             }
             _ => FabricsCommandResult::Complete(CompletionQueueEntry::<NoHeadPtr>::new_no_head(
                 cmd.cid,
@@ -261,7 +235,7 @@ pub(crate) enum FabricsCommandResult {
     ///
     /// This will also return a `usize` indicating the value the submission queue head pointer
     /// should be set to.
-    Connect(ConnectCommandArgs, Box<ConnectData>, usize),
+    Connect(ConnectCommandArgs, Box<ConnectData>),
 
     /// Contains a property offset that the controller must return.
     ///
@@ -272,16 +246,6 @@ pub(crate) enum FabricsCommandResult {
     SetProperty(u32, u64),
 
     Complete(CompletionQueueEntry<NoHeadPtr>),
-}
-
-impl FabricsCommandResult {
-    fn err_not_supported(cid: CommandId) -> Self {
-        FabricsCommandResult::Complete(CompletionQueueEntry::<NoHeadPtr>::new_no_head(
-            cid,
-            CompletionStatus::new(super::NvmeGenericStatus::InvalidCommandOpcode, false, None),
-            0,
-        ))
-    }
 }
 
 #[repr(C)]
@@ -310,6 +274,7 @@ bitflags! {
 
 /// Weighted round-robin priority classes.
 // todo: This should be moved.
+#[expect(unused)]
 pub enum PriorityClass {
     Urgent = 0,
     High = 1,
@@ -317,6 +282,7 @@ pub enum PriorityClass {
     Low = 3,
 }
 
+#[expect(unused)]
 impl ConnectAttr {
     pub(crate) fn get_priority_class(&self) -> PriorityClass {
         match self.bits() & 3 {

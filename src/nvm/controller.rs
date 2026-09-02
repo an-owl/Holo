@@ -354,7 +354,7 @@ impl QueueWorker<Unbound> {
 
             drop(l);
             match res {
-                FabricsCommandResult::Connect(args, data, _) => {
+                FabricsCommandResult::Connect(args, data) => {
                     info!(
                         queue = args.queue_id,
                         len = args.sq_size,
@@ -1096,7 +1096,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
             .process_command(cmd, data, &*self.port)
             .await;
         match rc {
-            FabricsCommandResult::Connect(_, _, _) => unreachable!(),
+            FabricsCommandResult::Connect(_, _) => unreachable!(),
             FabricsCommandResult::GetProperty(offset) => {
                 let Some(ctl) = self.controller.upgrade() else {
                     panic!("Controller is gone?")
