@@ -341,11 +341,27 @@ pub struct ConnectData {
 }
 
 #[repr(C)]
-#[derive(Debug, KnownLayout, Immutable, IntoBytes)]
+#[derive(Debug, Clone, Copy, KnownLayout, Immutable, IntoBytes)]
 pub struct ConnectionCompletion {
     pub(crate) cid: ControllerId,
     pub(crate) authreq: [u8; 2],
     _reserved: u32,
+}
+
+impl ConnectionCompletion {
+    pub fn new(ctl: ControllerId) -> Self {
+        Self {
+            cid: ctl,
+            authreq: [0; _],
+            _reserved: 0,
+        }
+    }
+}
+
+impl super::CompletionData for ConnectionCompletion {
+    fn raw(&self) -> u64 {
+        zerocopy::transmute!(*self)
+    }
 }
 
 #[repr(transparent)]

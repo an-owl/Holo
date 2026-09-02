@@ -466,7 +466,9 @@ impl QueueWorker<Unbound> {
                                         cid,
                                         CompletionStatus::success(),
                                         ptr,
-                                        controller.id.0 as u64,
+                                        super::command::fabrics::ConnectionCompletion::new(
+                                            controller.id,
+                                        ),
                                     ),
                                     Vec::new(),
                                 )
@@ -552,7 +554,9 @@ impl QueueWorker<Unbound> {
                                             cid,
                                             CompletionStatus::success(),
                                             ptr,
-                                            0u64,
+                                            super::command::fabrics::ConnectionCompletion::new(
+                                                controller.id,
+                                            ),
                                         ),
                                         Vec::new(),
                                     )
