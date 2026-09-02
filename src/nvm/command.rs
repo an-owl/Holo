@@ -172,10 +172,10 @@ pub struct CompletionQueueEntry<T> {
 }
 
 #[derive(Debug, Copy, Clone)]
-pub(crate) enum NoHeadPtr {}
+pub enum NoHeadPtr {}
 
 #[derive(Debug, Copy, Clone)]
-pub(crate) enum Complete {}
+pub enum Complete {}
 
 impl CompletionQueueEntry<Complete> {
     pub(crate) fn new<P: CompletionData>(
