@@ -1,7 +1,6 @@
-use crate::fabric::tcp::pdu::PduError::NoData;
 use std::mem::offset_of;
 use std::num::NonZero;
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes, Unaligned};
+use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes, Unaligned};
 
 /// Indicates the PDU format versions supported.
 ///
@@ -187,82 +186,6 @@ impl PacketDataUnit {
             }
         }
     }
-
-    /// Returns the data contained within a PDU.
-    ///
-    /// Some PDU's don't contain any data
-    fn get_data(&'_ self) -> Result<PduData<'_>, PduError> {
-        match self.common_header.pdu_type {
-            PDUType::IcReq | PDUType::IcResp | PDUType::CapsuleResp | PDUType::R2T => Err(NoData),
-            PDUType::H2CTermReq | PDUType::C2HTermReq => Ok(PduData::PduHeader(
-                zerocopy::TryFromBytes::try_ref_from_bytes(self.data_raw())
-                    .map_err(|_| PduError::Malformed)?,
-            )),
-            PDUType::CapsuleCmd => Ok(PduData::Capsule(self.data_raw())),
-            PDUType::H2CData | PDUType::C2HData => Ok(PduData::Raw(self.data_raw())),
-            PDUType::KDReq => Ok(PduData::KickstartRecord(
-                zerocopy::TryFromBytes::try_ref_from_bytes(self.data_raw())
-                    .map_err(|_| PduError::Malformed)?,
-            )),
-            PDUType::KDResp => Ok(PduData::Nqn(
-                zerocopy::FromBytes::ref_from_bytes(self.data_raw())
-                    .map_err(|_| PduError::Malformed)?,
-            )),
-        }
-    }
-
-    fn data_raw(&self) -> &[u8] {
-        &self
-            .as_bytes()
-            .get(self.common_header.data_offset as usize..)
-            .unwrap_or(&[])
-    }
-
-    fn validate(&self) -> Result<(), PduError> {
-        if self.common_header.pdu_length as usize != self.as_bytes().len() {
-            return Err(PduError::InvalidSize);
-        }
-
-        let (header, data) = self
-            .common_header
-            .pdu_type
-            .digest(&self.common_header.flags);
-
-        if header {
-            let header_end = self.common_header.header_len as usize - size_of::<CommonHeader>();
-            let Ok(crc): Result<u32, _> =
-                zerocopy::FromBytes::read_from_bytes(&self.as_bytes()[header_end..header_end + 4])
-            else {
-                // We can alwats cast [u8;4] to u32
-                unreachable!()
-            };
-
-            if crc
-                != crc_fast::crc32_iscsi(
-                    &(self.as_bytes()[..self.common_header.header_len as usize]),
-                )
-            {
-                return Err(PduError::InvalidHeaderCRC);
-            }
-        }
-        if data {
-            let Ok((_, crc)): Result<(_, u32), _> =
-                zerocopy::FromBytes::read_from_suffix(&self.the_rest)
-            else {
-                unreachable!()
-            };
-
-            if crc
-                != crc_fast::crc32_iscsi(
-                    &self.as_bytes()[self.common_header.data_offset as usize..],
-                )
-            {
-                return Err(PduError::InvalidDataCRC);
-            }
-        }
-
-        Ok(())
-    }
 }
 
 pub(crate) enum Header<'a> {
@@ -297,27 +220,6 @@ impl<'a> Header<'a> {
     }
 }
 
-pub(crate) enum PduData<'a> {
-    /// Data contained within [Header::H2cTermReq] & [Header::C2HTermReq].
-    ///
-    /// Indicates the PDU that was being processed when the error occurred.
-    ///
-    /// Note: [PacketDataUnit::validate] should not be called on this value,
-    /// as the PDU may be malformed due to it missing digests and data where the header
-    /// indicates that it is present.
-    PduHeader(&'a PacketDataUnit),
-
-    /// NVMe capsule contained inside a [Header::H2cCommand] PDU.
-    // todo: Change this to an actual capsule.
-    Capsule(&'a [u8]),
-
-    /// Raw data buffer, used by [Header::H2CData], and [Header::C2HData]
-    Raw(&'a [u8]),
-
-    KickstartRecord(&'a [KickstartRecord]),
-    Nqn(&'a NvmeQualifiedName),
-}
-
 #[repr(C, packed)]
 #[derive(TryFromBytes, KnownLayout, IntoBytes, Immutable, Unaligned, Debug)]
 pub(crate) struct CommonHeader {
@@ -330,23 +232,6 @@ pub(crate) struct CommonHeader {
 }
 
 impl CommonHeader {
-    pub(crate) fn has_data(&self) -> bool {
-        match self.pdu_type {
-            PDUType::IcReq
-            | PDUType::IcResp
-            | PDUType::H2CTermReq
-            | PDUType::C2HTermReq
-            | PDUType::CapsuleResp
-            | PDUType::R2T => false,
-
-            PDUType::CapsuleCmd
-            | PDUType::H2CData
-            | PDUType::C2HData
-            | PDUType::KDReq
-            | PDUType::KDResp => true,
-        }
-    }
-
     pub(crate) const fn data_length(&self) -> usize {
         if self.data_offset < self.header_len {
             return 0;
@@ -357,11 +242,12 @@ impl CommonHeader {
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, TryFromBytes, KnownLayout, IntoBytes, Immutable)]
+#[expect(unused)] // Required because all variants are used somewhere, but are not all constructed.
 #[repr(u8)]
 pub(crate) enum PDUType {
     /// Initialize connection request:
     ///
-    /// A PDU sent from ha host to a controller to communicate NVMe/TCP connection parameters
+    /// A PDU sent from a host to a controller to communicate NVMe/TCP connection parameters
     /// and establish an NVMe/TCP connection.
     IcReq = 0x00,
 
@@ -467,18 +353,6 @@ pub(super) trait PduHeader:
     Send + Sync + Sized + zerocopy::IntoBytes + zerocopy::Immutable + zerocopy::KnownLayout + 'static
 {
     fn header(&self) -> &CommonHeader;
-    fn header_mut(&mut self) -> &mut CommonHeader;
-}
-
-#[derive(Debug)]
-pub(crate) enum PduError {
-    InvalidSize,
-    InvalidHeaderCRC,
-    InvalidDataCRC,
-    Malformed,
-    /// This is informative, it should always be handled unless data is required.
-    NoData,
-    UnknownPDU,
 }
 
 #[repr(C, packed)]
@@ -497,10 +371,6 @@ pub(super) type IcResp = IcReq; // Currently these are identical
 impl PduHeader for IcReq {
     fn header(&self) -> &CommonHeader {
         &self.common_header
-    }
-
-    fn header_mut(&mut self) -> &mut CommonHeader {
-        &mut self.common_header
     }
 }
 
@@ -606,10 +476,6 @@ impl PduHeader for H2CTermReq {
     fn header(&self) -> &CommonHeader {
         &self.common_header
     }
-
-    fn header_mut(&mut self) -> &mut CommonHeader {
-        &mut self.common_header
-    }
 }
 
 impl H2CTermReq {
@@ -632,6 +498,7 @@ impl H2CTermReq {
 }
 
 #[repr(u16)]
+#[expect(unused)] // Varuants are used but not constructed
 #[derive(IntoBytes, KnownLayout, Immutable, TryFromBytes, Debug, Clone, Copy, PartialEq, Eq)]
 enum ErrorStatus {
     /// An invalid field in the transport header was detected.
@@ -675,11 +542,6 @@ pub(super) enum BigErrorStatus {
 }
 
 impl BigErrorStatus {
-    pub(super) fn into_term_request(self, pdu_header: Header<'_>) -> (C2HTermReq, &[u8]) {
-        let header_bytes = pdu_header.header_as_bytes();
-        self.into_term_request_with_bytes(header_bytes)
-    }
-
     pub(super) fn into_term_request_with_bytes(self, pdu_header: &[u8]) -> (C2HTermReq, &[u8]) {
         let h = C2HTermReq {
             common_header: CommonHeader {
@@ -709,10 +571,6 @@ pub(crate) struct CapsuleCmd {
 impl PduHeader for CapsuleCmd {
     fn header(&self) -> &CommonHeader {
         &self.common_header
-    }
-
-    fn header_mut(&mut self) -> &mut CommonHeader {
-        &mut self.common_header
     }
 }
 #[repr(C, packed)]
@@ -745,16 +603,15 @@ impl PduHeader for CapsuleResp {
     fn header(&self) -> &CommonHeader {
         &self.common_header
     }
-
-    fn header_mut(&mut self) -> &mut CommonHeader {
-        &mut self.common_header
-    }
 }
 
 /// Data PDUs transfer data between the host and controller. The PDU defines a command ID which
 /// the data is associated with
 ///
-// todo transfer tag
+/// The transfer tag is a key defined by the port.
+/// The transfer tag is set by the requesting [ReadyToTransfer] PDU,
+/// the host must set the transfer tag to the one given by [ReadyToTransfer].
+///
 /// How much data and where the data is placed within the buffer.
 ///
 /// Data transfers for a single command must always be transmitted in order.
@@ -798,10 +655,6 @@ pub(crate) struct H2CData {
 impl PduHeader for H2CData {
     fn header(&self) -> &CommonHeader {
         &self.common_header
-    }
-
-    fn header_mut(&mut self) -> &mut CommonHeader {
-        &mut self.common_header
     }
 }
 
@@ -914,10 +767,6 @@ impl PduHeader for ReadyToTransfer {
     fn header(&self) -> &CommonHeader {
         &self.common_header
     }
-
-    fn header_mut(&mut self) -> &mut CommonHeader {
-        &mut self.common_header
-    }
 }
 
 #[repr(C, packed)]
@@ -931,10 +780,6 @@ pub(crate) struct KdReq {
 impl PduHeader for KdReq {
     fn header(&self) -> &CommonHeader {
         &self.common_header
-    }
-
-    fn header_mut(&mut self) -> &mut CommonHeader {
-        &mut self.common_header
     }
 }
 
@@ -950,13 +795,10 @@ impl PduHeader for KdResp {
     fn header(&self) -> &CommonHeader {
         &self.common_header
     }
-
-    fn header_mut(&mut self) -> &mut CommonHeader {
-        &mut self.common_header
-    }
 }
 
 #[repr(C, packed)]
+#[expect(unused)]
 #[derive(IntoBytes, KnownLayout, Immutable, TryFromBytes, Unaligned)]
 // todo: This is incomplete.
 pub(crate) struct KickstartRecord {
@@ -965,10 +807,6 @@ pub(crate) struct KickstartRecord {
     transport_service_id: [u8; 32],
     transport_address: [u8; 256],
 }
-
-#[repr(C)]
-#[derive(IntoBytes, KnownLayout, Immutable, FromBytes)]
-pub(crate) struct NvmeQualifiedName([u8; 256]);
 
 pub(super) const IC_REQ_LEN: usize = 128;
 pub(super) const IC_RESP_LEN: usize = 128;
