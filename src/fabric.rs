@@ -11,25 +11,6 @@ pub trait FabricManagement: Send + Sync {
     fn connect(&self) -> BoxFuture<'_, anyhow::Result<Box<dyn Port>>>;
 }
 
-// todo: Document a "transport service ID"
-enum PortManagementError {
-    /// The indicated transport service ID was invalid for the fabric.
-    BadId,
-
-    /// The indicated transport service ID was already allocated by the fabric
-    AlreadyAllocated,
-
-    /// Binding to the indicated transport ServiceID was disallowed by another fabric.
-    ///
-    /// For example TCP and iWARP cannot share a TCP port.
-    DisallowedByOtherFabric,
-
-    /// The indicated port was connected, and cannot be disconnected until disabled by the controller.
-    Busy,
-
-    Unknown(anyhow::Error),
-}
-
 pub trait Port: Send + Sync {
     /// Receive a message from the host.
     fn receive(&self) -> BoxFuture<'_, anyhow::Result<Message>>;
