@@ -32,7 +32,6 @@ const TCP_DEFAULT_PORT: u16 = 4420;
 pub const TCP_NAME: &str = "tcp";
 
 pub struct TcpManager {
-    ip_addr: IpAddr,
     ports: tokio::sync::RwLock<Vec<TcpListener>>,
 }
 
@@ -111,7 +110,6 @@ impl FabricInit for TcpManager {
         };
 
         Ok(Self {
-            ip_addr: config.ip,
             ports: tokio::sync::RwLock::new(listeners),
         })
     }
@@ -1266,7 +1264,6 @@ mod tests {
     #[tokio::test]
     async fn come_alive() {
         let manager = TcpManager {
-            ip_addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
             ports: tokio::sync::RwLock::new(Vec::from([TcpListener::bind(SocketAddr::new(
                 IpAddr::V4(Ipv4Addr::LOCALHOST),
                 0,
