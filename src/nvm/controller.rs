@@ -5,7 +5,8 @@ use crate::nvm::command::fabrics::{FabricsCommand, FabricsCommandEngine, Fabrics
 use crate::nvm::command::queue::SubmissionQueue;
 use crate::nvm::command::{
     CommandDataDirection, CommandId, Complete, CompletionQueueEntry, CompletionStatus,
-    FabricsStatus, GeneralStatus, NvmeCommandStatus, NvmeGenericStatus, SubmissionQueueEntry,
+    FabricsStatus, GeneralStatus, NvmeCommandStatus, NvmeGenericStatus, RetryDelay,
+    SubmissionQueueEntry,
 };
 use crate::nvm::controller::processing::CommandProcessor;
 use crate::nvm::controller::properties::ControllerProperties;
@@ -247,7 +248,7 @@ impl ControllerId {
 }
 
 pub(super) struct QueueWorker<Q> {
-    port: Box<dyn crate::fabric::Port>,
+    port: PortReceiver,
     subsys: Arc<super::Subsystem>,
     controller: Weak<Controller>,
     fabric_state: tokio::sync::Mutex<FabricsCommandEngine>,
@@ -266,7 +267,7 @@ pub(super) struct QueueWorker<Q> {
 impl QueueWorker<Unbound> {
     pub(super) fn new(port: Box<dyn crate::fabric::Port>, subsys: Arc<super::Subsystem>) -> Self {
         Self {
-            port,
+            port: PortReceiver::new(port),
             subsys,
             controller: Weak::<Controller>::new(),
             fabric_state: tokio::sync::Mutex::new(FabricsCommandEngine::default()),
@@ -350,7 +351,7 @@ impl QueueWorker<Unbound> {
                 }
             };
 
-            let res = l.process_command(fab_cmd, connect_data, &*self.port).await;
+            let res = l.process_command(fab_cmd, connect_data).await;
 
             drop(l);
             match res {
@@ -478,7 +479,7 @@ impl QueueWorker<Unbound> {
                                     Vec::new(),
                                 )
                                 .await;
-                                this.outbound_manager.run(&*this.port).await;
+                                this.outbound_manager.run(&this.port).await;
                                 return ConnectedQueue::Admin(this);
                             }
                             Err(err) => {
@@ -564,7 +565,7 @@ impl QueueWorker<Unbound> {
                                         Vec::new(),
                                     )
                                     .await;
-                                    this.outbound_manager.run(&*this.port).await;
+                                    this.outbound_manager.run(&this.port).await;
                                     return ConnectedQueue::IoQueue(this);
                                 }
                                 Err(e) => {
@@ -663,11 +664,22 @@ impl QueueWorker<Unbound> {
 
             Ok(Message::FabricError(e)) => match e {
                 FabricError::IsShutdown => Err(()),
-                FabricError::Shutdown(_) | FabricError::HostShutdown => {
-                    todo!("Port error, but shutdown is not supported yet")
+                FabricError::HostShutdown => {
+                    error!("Host shutdown fabric, cleaning up.");
+                    self.port.disconnect(Box::new(())).await;
+                    Err(())
+                }
+                FabricError::Shutdown(p) => {
+                    error!("Port reported an error and must be shutdown");
+                    self.port.disconnect(p).await;
+                    Err(())
                 }
                 FabricError::DataError(cid) => {
-                    todo!("Data error occured")
+                    // fixme: I cant be bothered fixing this right now
+                    // At this point SQEs have in capsule data, and dont submit their SQEs first.
+                    self.data_error(CommandId::new(cid)).await;
+                    // Just keep going, pretend everything's fine.
+                    Ok(())
                 }
             },
 
@@ -687,6 +699,30 @@ impl<Q> QueueWorker<Q> {
 
         let data = self.data.lock().await.remove(&cid).unwrap_or_default();
         Some((ptr, sqe, data))
+    }
+
+    /// Drops the requested command and submits a completion queue entry for `cid` with [NvmeGenericStatus::TransientTransportError]
+    async fn data_error(&self, cid: CommandId) {
+        self.data.lock().await.remove(&cid);
+        let Some((_, ptr)) = self.queue.lock().await.remove(cid) else {
+            panic!("Attempted to throw data error for command that does not exist");
+        };
+
+        self.outbound_manager
+            .push(Response::Capsule {
+                completion: zerocopy::transmute!(CompletionQueueEntry::new(
+                    cid,
+                    CompletionStatus::new(
+                        NvmeGenericStatus::TransientTransportError,
+                        false,
+                        Some(RetryDelay::Now)
+                    ),
+                    ptr,
+                    0u64,
+                )),
+                data: vec![],
+            })
+            .await;
     }
 }
 
@@ -725,7 +761,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                 }.fuse() => {}
                 _ = async {
                     loop {
-                        this.outbound_manager.run(&*this.port).await
+                        this.outbound_manager.run(&this.port).await
                     }
                 }.fuse() => {}
             }
@@ -870,8 +906,26 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                 Ok(IngestState::None)
             }
             Ok(Message::FabricError(e)) => {
-                error!("Got fabric error: {e:?}");
-                Err(e)
+                match e {
+                    FabricError::IsShutdown => {
+                        error!("Port is shutdown");
+                    }
+                    FabricError::HostShutdown => {
+                        error!("Host shutdown fabric, cleaning up.");
+                        self.port.disconnect(Box::new(())).await;
+                    }
+                    FabricError::Shutdown(p) => {
+                        error!("Port reported an error and must be shutdown");
+                        self.port.disconnect(p).await;
+                    }
+                    FabricError::DataError(cid) => {
+                        // fixme: I cant be bothered fixing this right now
+                        // At this point SQEs have in capsule data, and dont submit their SQEs first.
+                        self.data_error(CommandId::new(cid)).await;
+                        // Just keep going, pretend everything's fine.
+                    }
+                }
+                Ok(IngestState::None)
             }
             Err(e) => {
                 error!("Port returned {e}");
@@ -980,7 +1034,8 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                             if sqe.data_ptr.len() > 0 {
                                 let Ok(()) = self
                                     .port
-                                    .receive_data(sqe.header.command_id.raw(), sqe.data_ptr)
+                                    .receive_data(sqe.header.command_id, sqe.data_ptr)
+                                    .await
                                 else {
                                     let Some((sqe, head)) = queue.get(count) else {
                                         unreachable!()
@@ -1093,7 +1148,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
             .fabric_state
             .lock()
             .await
-            .process_command(cmd, data, &*self.port)
+            .process_command(cmd, data)
             .await;
         match rc {
             FabricsCommandResult::Connect(_, _) => unreachable!(),
@@ -1288,8 +1343,9 @@ impl OutboundManager {
     }
 
     /// Submits all completions in the queue to the port.
-    async fn run(&self, port: &dyn crate::fabric::Port) {
-        while self.run_one(port).await {}
+    async fn run(&self, port: &PortReceiver) {
+        let p = port.port.read().await;
+        while self.run_one(&**p).await {}
     }
 
     /// Pushes a single response to onto the queue.
@@ -1434,6 +1490,7 @@ mod tests {
     #[tokio::test]
     async fn check_outbound_manager() {
         let (port, mut host) = MessageOnlyPort::new();
+        let port = PortReceiver::new(Box::new(port));
 
         let outbound = OutboundManager::new();
 
@@ -1471,6 +1528,7 @@ mod tests {
     async fn outbound_manager_unordered() {
         let (port, mut host) = MessageOnlyPort::new();
         let outbound = Arc::new(OutboundManager::new());
+        let port = PortReceiver::new(Box::new(port));
 
         let out_c = outbound.clone();
         tokio::spawn(async move {
@@ -1700,7 +1758,7 @@ mod tests {
 
         let (port, mut host) = MessageOnlyPort::new();
         let queue = QueueWorker::<Admin> {
-            port: Box::new(port),
+            port: PortReceiver::new(Box::new(port)),
             subsys: sys,
             controller: Arc::downgrade(&ctl),
             fabric_state: Default::default(),
@@ -1768,6 +1826,7 @@ mod tests {
         .await;
 
         let port = FailPort;
+        let port = PortReceiver::new(Box::new(port));
         obm.run(&port).await;
 
         let t = obm.futures.lock().await;

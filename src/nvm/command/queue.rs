@@ -80,6 +80,26 @@ impl SubmissionQueue {
     pub(crate) fn inspect(&self, index: usize) -> Option<&TaggedEntry> {
         self.queue.get(index)
     }
+
+    /// Fetches the requested [SubmissionQueueEntry] and SQ head pointer if it's present
+    /// for the purpose of invalidating it.
+    pub(crate) fn remove(&mut self, cid: CommandId) -> Option<(SubmissionQueueEntry, u16)> {
+        for i in 0..self.queue.len() {
+            if self.queue[i].header.command_id == cid {
+                let Some(TaggedEntry {
+                    sqe,
+                    sq_head_pointer,
+                    ..
+                }) = self.queue.remove(i)
+                else {
+                    continue;
+                };
+                return Some((sqe, sq_head_pointer));
+            }
+        }
+
+        None
+    }
 }
 
 pub(crate) struct TaggedEntry {

@@ -373,6 +373,7 @@ mod tests {
     use crate::nvm::tests::MessageOnlyPort;
     use crate::nvm::{ControllerDynamic, Subsystem};
     use crate::sgl::SglDescriptorRaw;
+    use holo_nvme::nvm::controller::PortReceiver;
     use std::collections::BTreeMap;
     use std::sync::{Arc, atomic};
     use zerocopy::{IntoBytes, TryFromBytes};
@@ -403,7 +404,7 @@ mod tests {
 
         let (port, host) = MessageOnlyPort::new();
         let queue = QueueWorker::<Admin> {
-            port: Box::new(port),
+            port: PortReceiver::new(Box::new(port)),
             subsys: sys,
             controller: Arc::downgrade(&ctl),
             fabric_state: Default::default(),
@@ -468,7 +469,7 @@ mod tests {
 
         let (port, host) = MessageOnlyPort::new();
         let queue = QueueWorker::<Admin> {
-            port: Box::new(port),
+            port: PortReceiver::new(Box::new(port)),
             subsys: sys,
             controller: Arc::downgrade(&ctl),
             fabric_state: Default::default(),
@@ -544,7 +545,7 @@ mod tests {
 
         let (port, host) = MessageOnlyPort::new();
         let queue = QueueWorker::<Admin> {
-            port: Box::new(port),
+            port: PortReceiver::new(Box::new(port)),
             subsys: sys,
             controller: Arc::downgrade(&ctl),
             fabric_state: Default::default(),

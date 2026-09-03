@@ -1,4 +1,3 @@
-use crate::fabric::Port;
 use crate::nvm::command::{
     CommandId, CompletionQueueEntry, CompletionStatus, NoHeadPtr, TransferType,
 };
@@ -116,10 +115,9 @@ impl FabricsCommandEngine {
         &mut self,
         cmd: FabricsCommand,
         cmd_data: Box<[u8]>,
-        port: &dyn Port,
     ) -> FabricsCommandResult {
         match cmd.opcode {
-            FabricOpcode::Connect => self.connect(cmd, cmd_data, port).await,
+            FabricOpcode::Connect => self.connect(cmd, cmd_data).await,
             FabricOpcode::PropertySet | FabricOpcode::PropertyGet => self.property(cmd),
             FabricOpcode::AuthenticationSend => todo!(),
             FabricOpcode::AuthenticationReceive => todo!(),
@@ -131,7 +129,6 @@ impl FabricsCommandEngine {
         &mut self,
         cmd: FabricsCommand,
         mut cmd_data: Box<[u8]>,
-        _port: &dyn Port,
     ) -> FabricsCommandResult {
         match self.state {
             FabricsCommandEngineState::NotConnected => {

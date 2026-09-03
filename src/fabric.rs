@@ -37,6 +37,16 @@ pub trait Port: Send + Sync {
 
     /// Disconnect the port.
     ///
+    /// `error` is an implementation specific error type implementing [core::any::Any] allowing it to be downcast.
+    /// The error given is used to correctly pass error information back to the port in order to
+    /// correctly shut down the fabric. The [FabricError] variant indicates whether this function should be called.
+    ///
+    /// - [FabricError::HostShutdown]\: `disconnect()` should be called with `Box::new(())` as `error`
+    /// - [FabricError::IsShutdown]\: `disconnect()` should not be called.
+    /// This indicates that the fabric has already been shutdown and no further action should be taken.
+    /// - [FabricError::Shutdown]\: `disconnect()` should be called with the provided [PortError].
+    /// - [FabricError::DataError]\: `disconnect()` should not be called, this indicates a "transient data error".
+    ///
     /// After this is called the port must remain in a shutdown state.
     /// It may not send or receive any data.
     fn disconnect(&'_ mut self, error: Box<PortError>) -> BoxFuture<'_, ()>;
