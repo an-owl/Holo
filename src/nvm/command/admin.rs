@@ -15,6 +15,7 @@ use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
     Immutable,
     IntoBytes,
 )]
+#[expect(unused)]
 pub(crate) enum AdminCommand {
     DeleteIoSubmissionQueue = 0x00,
     CreateIoSubmissionQueue = 0x01,

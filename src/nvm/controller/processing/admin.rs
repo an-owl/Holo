@@ -402,7 +402,7 @@ mod tests {
             }),
         });
 
-        let (port, host) = MessageOnlyPort::new();
+        let (port, _host) = MessageOnlyPort::new();
         let queue = QueueWorker::<Admin> {
             port: PortReceiver::new(Box::new(port)),
             subsys: sys,
@@ -467,7 +467,7 @@ mod tests {
             }),
         });
 
-        let (port, host) = MessageOnlyPort::new();
+        let (port, _host) = MessageOnlyPort::new();
         let queue = QueueWorker::<Admin> {
             port: PortReceiver::new(Box::new(port)),
             subsys: sys,
@@ -543,7 +543,7 @@ mod tests {
             }),
         });
 
-        let (port, host) = MessageOnlyPort::new();
+        let (port, _host) = MessageOnlyPort::new();
         let queue = QueueWorker::<Admin> {
             port: PortReceiver::new(Box::new(port)),
             subsys: sys,
@@ -560,7 +560,7 @@ mod tests {
 
         let proc = AdminCommandProcessor(Arc::new(queue));
 
-        let t = proc
+        let _t = proc
             .run(
                 SubmissionQueueEntry {
                     header: SqeHeader {

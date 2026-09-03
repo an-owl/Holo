@@ -72,6 +72,7 @@ impl ControllerFifo {
 }
 
 /// Contains a Queue
+#[expect(unused)]
 pub(super) struct QueueFifo {
     tx: UnboundedSender<ControllerMessage>,
     rx: UnboundedReceiver<QueueMessage>,
@@ -87,6 +88,7 @@ impl QueueFifo {
         }
     }
 
+    #[expect(unused)]
     pub(super) fn send(
         &mut self,
         message: ControllerMessage,
@@ -94,6 +96,7 @@ impl QueueFifo {
         self.tx.send(message)
     }
 
+    #[expect(unused)]
     pub(super) fn send_urgent_message(
         &mut self,
         message: ControllerMessage,
@@ -101,6 +104,7 @@ impl QueueFifo {
         self.urgent_message.send(message)
     }
 
+    #[expect(unused)]
     pub(super) async fn try_recv(&mut self) -> Result<Option<QueueMessage>, ()> {
         match poll!(pin!(self.rx.recv())) {
             Poll::Pending => Ok(None),
@@ -110,6 +114,7 @@ impl QueueFifo {
     }
 }
 
+#[expect(unused)]
 pub(super) enum ControllerMessage {
     /// A message to the queue to start the number of indicated commands.
     /// If the queue does not have enough commands to start then it should respond with [QueueMessage::CommandComplete]
@@ -129,6 +134,7 @@ pub(super) enum ControllerMessage {
     Test2,
 }
 
+#[expect(unused)]
 pub(super) enum QueueMessage {
     /// Indicates that "N" commands have been completed.
     /// Completions should be submitted immediately, they should not be cascaded.

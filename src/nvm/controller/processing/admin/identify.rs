@@ -7,6 +7,7 @@ use std::num::*;
 use zerocopy::{Immutable, IntoBytes, TryFromBytes};
 
 #[derive(Debug, Copy, Clone)]
+#[expect(unused)]
 pub(super) struct IdentifyArgs {
     pub(super) cns: IdentifyPage, // sqe pos = 40
     pub(super) cid: ControllerId,
@@ -42,6 +43,7 @@ impl IdentifyArgs {
 
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, TryFromBytes, IntoBytes)]
+#[expect(unused)]
 pub(super) enum IdentifyPage {
     Namespace = 0,
     Controller = 1,
@@ -75,6 +77,7 @@ pub(super) enum IdentifyPage {
 }
 
 #[repr(u8)]
+#[expect(unused)]
 #[derive(Copy, Clone, Debug, TryFromBytes, IntoBytes)]
 pub(super) enum CommandSetIdentifiers {
     Nvm = 0,
@@ -753,6 +756,7 @@ bitflags! {
 }
 
 #[repr(u8)]
+#[expect(unused)]
 #[derive(Copy, Clone, Debug, IntoBytes, Immutable)]
 enum ControllerType {
     IoController = 1,
@@ -817,6 +821,7 @@ impl From<Unaligned128> for u128 {
 }
 
 #[repr(u8)]
+#[expect(unused)]
 #[derive(Copy, Clone, Debug, IntoBytes, Immutable)]
 enum DiscoveryControllerType {
     DiscoveryTypeNotReported = 0,
@@ -825,6 +830,7 @@ enum DiscoveryControllerType {
 }
 
 #[repr(u8)]
+#[expect(unused)]
 #[derive(Copy, Clone, Debug, IntoBytes, Immutable)]
 enum UnlimitedPowerScale {
     NotSupported = 0,

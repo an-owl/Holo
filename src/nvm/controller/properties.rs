@@ -50,11 +50,11 @@ pub(super) trait SetBasicProperties {
 
     fn set_status(self: Arc<Self>, status: u32) -> Result<(), NvmeGenericStatus>;
 
-    fn subsys_reset(self: Arc<Self>, value: u32) -> Result<(), NvmeGenericStatus> {
+    fn subsys_reset(self: Arc<Self>, _value: u32) -> Result<(), NvmeGenericStatus> {
         Err(NvmeGenericStatus::InvalidFieldInCommand)
     }
 
-    fn subsys_shutdown(self: Arc<Self>, value: u32) -> Result<(), NvmeGenericStatus> {
+    fn subsys_shutdown(self: Arc<Self>, _value: u32) -> Result<(), NvmeGenericStatus> {
         Err(NvmeGenericStatus::InvalidFieldInCommand)
     }
 }

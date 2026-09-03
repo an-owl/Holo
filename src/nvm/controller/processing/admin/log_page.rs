@@ -18,6 +18,7 @@ pub(super) const SUPPORTED_PAGES: [LidSupported; 1024] = {
 };
 
 #[repr(u8)]
+#[expect(unused)]
 #[derive(Copy, Clone, Eq, PartialEq, Debug, TryFromBytes)]
 pub(super) enum LogPageId {
     SupportedLogPages = 0x0,
@@ -29,6 +30,7 @@ pub(super) enum LogPageId {
 }
 
 #[derive(Copy, Clone, Debug)]
+#[expect(unused)]
 pub(super) struct LogPageArgs {
     pub(super) log_page: LogPageId,
     pub(super) page_param: u8, // actually 7 bit
@@ -312,6 +314,7 @@ bitflags! {
 }
 
 #[derive(Copy, Clone, IntoBytes, Immutable)]
+#[expect(unused)]
 pub(super) struct FirmwareSlotInfo {
     // Low nibble indicates current firmware
     // High nibble indicates firmware after reset.

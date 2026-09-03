@@ -55,7 +55,7 @@ pub(crate) struct SqeHeader {
 #[derive(
     Debug, Copy, Clone, PartialOrd, Ord, Eq, PartialEq, FromBytes, KnownLayout, Immutable, IntoBytes,
 )]
-pub(crate) struct CommandId(u16);
+pub struct CommandId(u16);
 
 impl CommandId {
     pub(crate) fn new(raw: u16) -> Self {
@@ -86,6 +86,7 @@ impl CommandOptions {
     /// Returns whether this command is [Fused].
     ///
     /// This fn will return `Err(())` if this field has an invalid value.
+    #[expect(unused)]
     pub(super) fn fused(self) -> Result<Fused, ()> {
         match self.fused_operation_inner() {
             0 => Ok(Fused::NotFused),
@@ -193,11 +194,6 @@ impl CompletionQueueEntry<Complete> {
             _pd: PhantomData,
         }
     }
-
-    pub(crate) fn embed<P: CompletionData>(mut self, data: P) -> Self {
-        self.payload = data.raw().to_le_bytes();
-        self
-    }
 }
 
 impl CompletionQueueEntry<NoHeadPtr> {
@@ -284,9 +280,7 @@ pub enum RetryDelay {
     DelayThree,
 }
 
-pub(crate) trait StatusCodeSet:
-    zerocopy::IntoBytes + zerocopy::Immutable + Copy + Clone
-{
+pub trait StatusCodeSet: zerocopy::IntoBytes + zerocopy::Immutable + Copy + Clone {
     const STATUS_SET: u8;
 
     fn into_raw(self) -> u8 {
@@ -545,7 +539,7 @@ impl StatusCodeSet for FabricsStatus {
 }
 
 /// A struct that may contain any completion status.
-pub(crate) enum GeneralStatus {
+pub enum GeneralStatus {
     General(NvmeGenericStatus),
     Command(NvmeCommandStatus),
     Media(MediaIntegrityError),

@@ -149,18 +149,12 @@ impl ControllerAlloc for ControllerDynamic {
     }
 }
 
-trait ControllerQueue {
-    fn connect(&mut self, controller_id: Box<dyn FabricManagement>);
-}
-
 #[cfg(test)]
 mod tests {
     use crate::fabric::{Message, PortInformation, Response};
-    use crate::nvm::{ControllerDynamic, Subsystem};
     use crate::sgl::SglDescriptorRaw;
     use futures_util::FutureExt;
     use futures_util::future::BoxFuture;
-    use std::sync::Arc;
 
     pub struct TestPort;
 

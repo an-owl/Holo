@@ -1345,7 +1345,8 @@ mod tests {
             completion: [0; _],
             data: Vec::from([Vec::from(b"Hello, world!").into_boxed_slice()]),
         })
-        .await;
+        .await
+        .unwrap();
 
         let mut buffer = vec![0; 61];
         host.read(&mut buffer).await.unwrap();
@@ -1439,7 +1440,7 @@ mod tests {
 
         let fork = tokio::spawn(async move {
             let mut term_req_raw = [0u8; 24];
-            let pdu = host.read(&mut term_req_raw).await.unwrap();
+            host.read(&mut term_req_raw).await.unwrap();
 
             let t: pdu::C2HTermReq = zerocopy::try_transmute!(term_req_raw).unwrap();
 
@@ -1477,7 +1478,7 @@ mod tests {
 
         let fork = tokio::spawn(async move {
             let mut term_req_raw = [0u8; 24];
-            let pdu = host.read(&mut term_req_raw).await.unwrap();
+            host.read(&mut term_req_raw).await.unwrap();
 
             let t: pdu::C2HTermReq = zerocopy::try_transmute!(term_req_raw).unwrap();
 
