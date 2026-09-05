@@ -1,8 +1,11 @@
 use crate::fabric::{FabricManagement, Port, locate_fabrics_config};
-use crate::nvm::controller::{ConnectedQueue, Controller, ControllerId};
+use crate::nvm::command::NamespaceId;
+use crate::nvm::controller::processing::io::NvmIoNamespace;
+use crate::nvm::controller::{ConnectedQueue, Controller, ControllerId, processing};
+use anyhow::bail;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use tracing::{debug, error, info, instrument, trace};
+use tracing::{debug, error, info, instrument, trace, warn};
 
 pub mod command;
 mod controller;
@@ -24,10 +27,21 @@ impl Subsystem {
         config: &str,
     ) -> anyhow::Result<Arc<Self>> {
         let fabrics = locate_fabrics_config(config)?;
-        Ok(Arc::new(Self {
-            controllers: ControllerDynamic::new(),
+        let io_sets = Arc::new(tokio::sync::RwLock::new(Self::load_drivers(config)?));
+        let subsys = Arc::new(Self {
+            controllers: ControllerDynamic::new(io_sets.clone()),
             fabric: Vec::from([Box::new(Fab::init(&fabrics)?) as Box<dyn FabricManagement>]),
-        }))
+        });
+
+        Ok(subsys)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_test() -> Self {
+        Self {
+            controllers: ControllerDynamic::new_test(),
+            fabric: vec![],
+        }
     }
 
     pub async fn run(self: Arc<Self>) {
@@ -67,6 +81,49 @@ impl Subsystem {
             ConnectedQueue::Aborted => return,
         }
     }
+
+    fn load_drivers(toml: &str) -> anyhow::Result<NamespaceContainer> {
+        // todo: This is fine for now, but this is wholly inadequate for the future.
+        // This must be changed to a driver->processor model, where a driver can output multiple processors.
+
+        let toml: toml::Table = toml::from_str(toml)?;
+        let drivers_tab = match toml.get("driver") {
+            Some(toml::Value::Table(p)) => p,
+            Some(_) => bail!("Expected \"driver\" to be a table"),
+            None => return Ok(NamespaceContainer::new()),
+        };
+
+        let mut proc = NamespaceContainer::new();
+
+        for (name, value) in drivers_tab.iter() {
+            let toml::Value::Table(table) = value else {
+                warn!("Detected invalid field in configuration: {}", name);
+                continue;
+            };
+
+            // todo: Replace with a proper manifest.
+            let ns = match &**name {
+                processing::io::BogusProcessor::NAME => {
+                    processing::io::BogusProcessor::new(&table.to_string())
+                }
+                e => {
+                    warn!("Unknown driver {e}");
+                    continue;
+                }
+            };
+
+            match ns {
+                Ok(p) => {
+                    proc.insert(Arc::new(p));
+                }
+                Err(e) => {
+                    warn!("Error loading {name}: {e}");
+                }
+            }
+        }
+
+        Ok(proc)
+    }
 }
 
 trait ControllerAlloc {
@@ -83,12 +140,22 @@ trait ControllerAlloc {
 
 pub struct ControllerDynamic {
     allocated: tokio::sync::RwLock<BTreeMap<ControllerId, Arc<Controller>>>,
+    io_sets: Arc<tokio::sync::RwLock<NamespaceContainer>>,
 }
 
 impl ControllerDynamic {
-    pub fn new() -> Self {
+    fn new(io_sets: Arc<tokio::sync::RwLock<NamespaceContainer>>) -> Self {
         ControllerDynamic {
             allocated: tokio::sync::RwLock::new(BTreeMap::new()),
+            io_sets,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_test() -> Self {
+        Self {
+            allocated: tokio::sync::RwLock::new(BTreeMap::new()),
+            io_sets: Arc::new(tokio::sync::RwLock::new(NamespaceContainer::new())),
         }
     }
 }
@@ -143,22 +210,90 @@ impl ControllerAlloc for ControllerDynamic {
             .inspect_err(|_| error!("Failed to allocate controller"))?;
 
         debug!("Allocating controller {:?}", tgt_id);
-        let ctl = Arc::new(Controller::new(tgt_id));
+        let ctl = Arc::new(Controller::new(tgt_id, self.io_sets.clone()));
         self.allocated.write().await.insert(tgt_id, ctl.clone());
         Ok(ctl)
     }
 }
 
+struct NamespaceContainer {
+    container: BTreeMap<NamespaceId, Arc<dyn processing::io::IoCommandEngine>>,
+}
+
+impl NamespaceContainer {
+    fn new() -> Self {
+        Self {
+            container: BTreeMap::new(),
+        }
+    }
+
+    /// Inserts a namespace into the namespace list allocating it an ID.
+    fn insert(&mut self, proc: Arc<dyn processing::io::IoCommandEngine>) {
+        let mut expected = 1;
+        // todo: This is O=N, but I can get this down.
+        // I could use an array with a linked free list, this would be O=1
+        // This will be necessary for larger implementations
+        for i in self.container.keys() {
+            if i.0 != expected {
+                expected += 1;
+                break;
+            }
+            expected += 1;
+        }
+        let new_nsid = NamespaceId(expected);
+        self.container.insert(new_nsid, proc);
+    }
+
+    /// Inserts a namespace into the namespace list using a file descriptor.
+    ///
+    /// This is intended for use with the subsystem memory command set.
+    #[expect(unused)]
+    fn insert_with_file(
+        &mut self,
+        proc: Arc<dyn processing::io::IoCommandEngine>,
+        fd: std::os::fd::RawFd,
+    ) -> Result<(), Arc<dyn processing::io::IoCommandEngine>> {
+        if self.container.contains_key(&NamespaceId(fd as u32)) {
+            return Err(proc);
+        }
+
+        let None = self.container.insert(NamespaceId(fd as u32), proc) else {
+            unreachable!()
+        };
+        Ok(())
+    }
+
+    /// Removes the namespace from the namespace list.
+    #[expect(unused)]
+    fn remove(&mut self, nsid: NamespaceId) {
+        self.container.remove(&nsid);
+    }
+
+    fn get(&self, nsid: NamespaceId) -> Option<Arc<dyn processing::io::IoCommandEngine>> {
+        self.container.get(&nsid).cloned()
+    }
+
+    /// Returns in iterator yielding [NamespaceId]'s beginning at `start`.
+    ///
+    /// This is intended for use with [command::admin::AdminCommand::Identify]
+    /// command to retrieve the "Active Namespace ID list".
+    fn keys(&self, start: NamespaceId) -> impl Iterator<Item = NamespaceId> + '_ {
+        self.container.range(start..).map(|(&nsid, _)| nsid)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::fabric::{Message, PortInformation, Response};
+    use crate::nvm::command::{CompletionQueueEntry, NoHeadPtr, SubmissionQueueEntry};
     use crate::sgl::SglDescriptorRaw;
     use futures_util::FutureExt;
     use futures_util::future::BoxFuture;
 
     pub struct TestPort;
 
-    impl crate::fabric::Port for TestPort {
+    impl Port for TestPort {
         fn receive(&self) -> BoxFuture<'_, anyhow::Result<Message>> {
             async {
                 // note: Captured from Wireshark
@@ -233,7 +368,7 @@ mod tests {
         }
     }
 
-    impl crate::fabric::Port for MessageOnlyPort {
+    impl Port for MessageOnlyPort {
         fn receive(&self) -> BoxFuture<'_, anyhow::Result<Message>> {
             async move {
                 Ok(self
@@ -269,5 +404,64 @@ mod tests {
         fn port_info(&self) -> PortInformation {
             unimplemented!()
         }
+    }
+
+    struct Rock;
+
+    impl processing::io::IoCommandEngine for Rock {
+        fn run_cmd<'a>(
+            &'a self,
+            _sqe: SubmissionQueueEntry,
+            _data: Vec<Box<[u8]>>,
+        ) -> BoxFuture<'a, BoxFuture<'static, (CompletionQueueEntry<NoHeadPtr>, Vec<Box<[u8]>>)>>
+        {
+            unimplemented!()
+        }
+    }
+
+    #[test]
+    fn ns_container_alloc() {
+        let mut nsc = NamespaceContainer::new();
+        for _ in 0..32 {
+            nsc.insert(Arc::new(Rock));
+        }
+
+        for (i, n) in nsc.container.keys().enumerate() {
+            assert_eq!((i + 1) as u32, n.0);
+        }
+
+        if let Some(_) = nsc.get(NamespaceId(0)) {
+            panic!("NSID 0 is not allowed")
+        }
+
+        assert_eq!(
+            nsc.container.keys().last().unwrap().clone(),
+            NamespaceId(32)
+        );
+    }
+
+    #[test]
+    fn ns_container_alloc_with_fid() {
+        let mut nsc = NamespaceContainer::new();
+        for _ in 0..32 {
+            nsc.insert(Arc::new(Rock));
+        }
+
+        assert!(nsc.insert_with_file(Arc::new(Rock), 16).is_err());
+        assert!(nsc.insert_with_file(Arc::new(Rock), 33).is_ok());
+        assert!(nsc.insert_with_file(Arc::new(Rock), 4096).is_ok());
+
+        for i in 1..=33 {
+            assert!(nsc.get(NamespaceId(i)).is_some());
+        }
+
+        for i in 34..4096 {
+            assert!(nsc.get(NamespaceId(i)).is_none());
+        }
+
+        assert_eq!(
+            nsc.container.keys().last().unwrap().clone(),
+            NamespaceId(4096)
+        );
     }
 }

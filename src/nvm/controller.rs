@@ -37,10 +37,14 @@ pub(super) struct Controller {
     state: properties::ControllerState,
 
     inner: tokio::sync::RwLock<ControllerInner>,
+    io_sets: Arc<tokio::sync::RwLock<super::NamespaceContainer>>,
 }
 
 impl Controller {
-    pub(crate) fn new(cid: ControllerId) -> Self {
+    pub(crate) fn new(
+        cid: ControllerId,
+        io_sets: Arc<tokio::sync::RwLock<super::NamespaceContainer>>,
+    ) -> Self {
         Self {
             id: cid,
             arbiter_running: atomic::AtomicBool::new(false),
@@ -55,6 +59,7 @@ impl Controller {
                 submission_queues: None,
                 completion_queues: None,
             }),
+            io_sets,
         }
     }
 
@@ -1476,7 +1481,7 @@ mod tests {
     #[tokio::test]
     async fn ctl_connect() {
         let sys = Arc::new(Subsystem {
-            controllers: ControllerDynamic::new(),
+            controllers: ControllerDynamic::new_test(),
             fabric: vec![],
         });
 
@@ -1560,10 +1565,7 @@ mod tests {
 
     #[tokio::test]
     async fn ctl_get_properties() {
-        let sys = Arc::new(Subsystem {
-            controllers: ControllerDynamic::new(),
-            fabric: vec![],
-        });
+        let sys = Arc::new(Subsystem::new_test());
 
         let (port, mut host) = MessageOnlyPort::new();
         let q = QueueWorker::new(Box::new(port), sys.clone());
@@ -1611,10 +1613,7 @@ mod tests {
 
     #[tokio::test]
     async fn handle_multiple_commands() {
-        let sys = Arc::new(Subsystem {
-            controllers: ControllerDynamic::new(),
-            fabric: vec![],
-        });
+        let sys = Arc::new(Subsystem::new_test());
 
         let (port, mut host) = MessageOnlyPort::new();
 
@@ -1673,10 +1672,7 @@ mod tests {
 
     #[tokio::test]
     async fn controller_ready() {
-        let sys = Arc::new(Subsystem {
-            controllers: ControllerDynamic::new(),
-            fabric: vec![],
-        });
+        let sys = Arc::new(Subsystem::new_test());
 
         let (port, mut host) = MessageOnlyPort::new();
 
@@ -1734,10 +1730,7 @@ mod tests {
 
     #[tokio::test]
     async fn identify_controller() {
-        let sys = Arc::new(Subsystem {
-            controllers: ControllerDynamic::new(),
-            fabric: vec![],
-        });
+        let sys = Arc::new(Subsystem::new_test());
 
         let (cf, que) = signalling::create_fifo();
 
@@ -1754,6 +1747,7 @@ mod tests {
                 submission_queues: None,
                 completion_queues: None,
             }),
+            io_sets: sys.controllers.io_sets.clone(),
         });
 
         let (port, mut host) = MessageOnlyPort::new();

@@ -27,7 +27,7 @@ impl super::CommandProcessor for IoCommandProcessor {
     > + Send {
         async move {
             let sets = self.controller.io_sets.read().await;
-            let Some(f) = sets.get(&sqe.nsid) else {
+            let Some(f) = sets.get(sqe.nsid) else {
                 return async move {
                     (
                         CompletionQueueEntry::new_no_head(

@@ -357,6 +357,7 @@ impl CommandProcessor for AdminCommandProcessor {
 #[cfg(test)]
 mod tests {
     use crate::NvmeQualifiedName;
+    use crate::nvm::Subsystem;
     use crate::nvm::command::admin::AdminCommand;
     use crate::nvm::command::queue::SubmissionQueue;
     use crate::nvm::command::{
@@ -371,7 +372,6 @@ mod tests {
         TaskManager, signalling,
     };
     use crate::nvm::tests::MessageOnlyPort;
-    use crate::nvm::{ControllerDynamic, Subsystem};
     use crate::sgl::SglDescriptorRaw;
     use holo_nvme::nvm::controller::PortReceiver;
     use std::collections::BTreeMap;
@@ -380,10 +380,7 @@ mod tests {
 
     #[tokio::test]
     async fn id_ctl() {
-        let sys = Arc::new(Subsystem {
-            controllers: ControllerDynamic::new(),
-            fabric: vec![],
-        });
+        let sys = Arc::new(Subsystem::new_test());
 
         let (cf, que) = signalling::create_fifo();
 
@@ -400,6 +397,7 @@ mod tests {
                 submission_queues: None,
                 completion_queues: None,
             }),
+            io_sets: sys.controllers.io_sets.clone(),
         });
 
         let (port, _host) = MessageOnlyPort::new();
@@ -445,10 +443,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_feature_adv_cmd_retry() {
-        let sys = Arc::new(Subsystem {
-            controllers: ControllerDynamic::new(),
-            fabric: vec![],
-        });
+        let sys = Arc::new(Subsystem::new_test());
 
         let (cf, que) = signalling::create_fifo();
 
@@ -465,6 +460,7 @@ mod tests {
                 submission_queues: None,
                 completion_queues: None,
             }),
+            io_sets: sys.controllers.io_sets.clone(),
         });
 
         let (port, _host) = MessageOnlyPort::new();
@@ -521,10 +517,7 @@ mod tests {
     // Test the individual features in the log_page module
     #[tokio::test]
     async fn get_log_page_id_ctl() {
-        let sys = Arc::new(Subsystem {
-            controllers: ControllerDynamic::new(),
-            fabric: vec![],
-        });
+        let sys = Arc::new(Subsystem::new_test());
 
         let (cf, que) = signalling::create_fifo();
 
@@ -541,6 +534,7 @@ mod tests {
                 submission_queues: None,
                 completion_queues: None,
             }),
+            io_sets: sys.controllers.io_sets.clone(),
         });
 
         let (port, _host) = MessageOnlyPort::new();
