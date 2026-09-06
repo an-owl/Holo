@@ -1,4 +1,5 @@
-use crate::nvm::command::CompletionStatus;
+use crate::nvm::command::{CommandSet, CompletionStatus};
+use crate::nvm::controller::processing::admin::identify::NsDescriptor;
 use crate::nvm::controller::processing::io::{NvmIdentifyNs, NvmIoArgs};
 use anyhow::bail;
 use serde::Deserialize;
@@ -95,7 +96,7 @@ impl super::NvmIoNamespace for BogusProcessor {
         self.write_inner()
     }
 
-    fn identify(&self) -> NvmIdentifyNs {
+    async fn identify(&self) -> NvmIdentifyNs {
         let cap = if self.indicated_capacity != self.indicated_capacity {
             super::NsFeatures::THIN_PROVISIONING
         } else {
@@ -108,5 +109,9 @@ impl super::NvmIoNamespace for BogusProcessor {
             cap,
             self.format_index,
         )
+    }
+
+    async fn get_descriptors(&self) -> Vec<NsDescriptor> {
+        Vec::from([NsDescriptor::CommandSetId(CommandSet::NvmIo)])
     }
 }

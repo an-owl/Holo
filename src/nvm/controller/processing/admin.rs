@@ -69,11 +69,43 @@ impl AdminCommandProcessor {
 
                 (CompletionStatus::success(), vec![output.into_boxed_slice()])
             }
-            IdentifyPage::NamespaceDescriptorList => todo!(),
+            IdentifyPage::NamespaceDescriptorList => {
+                if nsid == NamespaceId::BROADCAST {
+                    return (
+                        CompletionStatus::new_simple(NvmeGenericStatus::InvalidNamespaceOrFormat),
+                        Vec::new(),
+                    );
+                };
+                let t = ctl.io_sets.read().await;
+                match t.get(nsid) {
+                    Some(ns) => {
+                        let (c, d) = ns.identify_ns(args).await;
+                        (c, vec![d])
+                    }
+                    None => (
+                        CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                        Vec::new(),
+                    ),
+                }
+            }
             IdentifyPage::NvmSetList => todo!(),
             IdentifyPage::IoCommandIdentifyNamespace => todo!(),
             IdentifyPage::ActiveNsIdList => todo!(),
-            IdentifyPage::IoCommandIdentifyNsStruct => todo!(),
+            IdentifyPage::IoCommandIdentifyNsStruct => {
+                let io_sets = ctl.io_sets.read().await;
+                let ns = match io_sets.get(nsid) {
+                    None => {
+                        return (
+                            CompletionStatus::success(),
+                            vec![vec![0; 4096].into_boxed_slice()],
+                        );
+                    }
+                    Some(ns) => ns,
+                };
+
+                let (c, d) = ns.identify_ns(args).await;
+                (c, vec![d])
+            }
             IdentifyPage::IdNamespaceWithFormat => todo!(),
             IdentifyPage::IoCommandIdNamespaceWithFormat => todo!(),
             IdentifyPage::AllocatedNsidList => todo!(),

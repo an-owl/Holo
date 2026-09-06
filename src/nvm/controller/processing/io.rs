@@ -8,7 +8,7 @@ use futures_util::future::BoxFuture;
 use holo_nvme::nvm::command::CompletionStatus;
 use std::num::{NonZeroU8, NonZeroU16};
 use std::sync::Arc;
-use tracing::{error, info, instrument};
+use tracing::{error, info, instrument, trace};
 use zerocopy::{Immutable, IntoBytes, TryFromBytes, Unaligned};
 
 static LBA_FORMATS: [LbaFormat; 64] = {
@@ -32,6 +32,7 @@ static LBA_FORMATS: [LbaFormat; 64] = {
 
 mod bogus_processor;
 pub use super::admin::IdentifyArgs;
+use crate::nvm::controller::processing::admin::identify::IdentifyPage;
 pub use bogus_processor::BogusProcessor;
 
 pub struct IoCommandProcessor {
@@ -77,7 +78,7 @@ pub trait IoCommandEngine: Send + Sync + 'static {
         data: Vec<Box<[u8]>>,
     ) -> BoxFuture<'a, BoxFuture<'static, (CompletionQueueEntry<NoHeadPtr>, Vec<Box<[u8]>>)>>;
 
-    fn identify_ns(&self, args: IdentifyArgs) -> (CompletionStatus, Box<[u8]>);
+    fn identify_ns(&self, args: IdentifyArgs) -> BoxFuture<(CompletionStatus, Box<[u8]>)>;
 }
 
 #[derive(Clone, Copy, Debug, TryFromBytes, Immutable)]
@@ -126,7 +127,15 @@ pub trait NvmIoNamespace: Send + Sync + 'static {
         profile: NvmIoArgs,
     ) -> impl Future<Output = impl Future<Output = CompletionStatus> + Send + 'static> + Send;
 
-    fn identify(&self) -> NvmIdentifyNs;
+    fn identify(&self) -> impl Future<Output = NvmIdentifyNs> + Send;
+
+    /// Returns the namespace descriptors for the namespace.
+    ///
+    /// This is required to return at least one descriptor.
+    // This uses Vec which isn't really ideal, but this is not called frequently anyway
+    fn get_descriptors(
+        &self,
+    ) -> impl Future<Output = Vec<super::admin::identify::NsDescriptor>> + Send;
 }
 
 impl<T> IoCommandEngine for T
@@ -216,11 +225,36 @@ where
         .boxed()
     }
 
-    fn identify_ns(&self, _args: IdentifyArgs) -> (CompletionStatus, Box<[u8]>) {
-        let mut v = Vec::with_capacity(4096);
-        v.extend_from_slice(self.identify().as_bytes());
-        v.resize(4096, 0);
-        (CompletionStatus::success(), v.into_boxed_slice())
+    #[instrument(skip(self))]
+    fn identify_ns(&self, args: IdentifyArgs) -> BoxFuture<'_, (CompletionStatus, Box<[u8]>)> {
+        use IntoBytes as _;
+        async move {
+            let mut v = Vec::with_capacity(4096);
+            match args.cns {
+                IdentifyPage::Namespace => {
+                    v.extend_from_slice(self.identify().await.as_bytes());
+                }
+
+                IdentifyPage::NamespaceDescriptorList => {
+                    let descriptors = self.get_descriptors().await;
+                    for d in descriptors {
+                        trace!("Writing {d:?} into buffer");
+                        d.push_vec(&mut v);
+                    }
+                    trace!("Completing with {} bytes", v.len());
+                }
+                IdentifyPage::IoCommandIdentifyNsStruct => {
+                    self.identify().await;
+                }
+                e => {
+                    error!("{e:?} not implemented");
+                    todo!()
+                }
+            }
+            v.resize(4096, 0);
+            (CompletionStatus::success(), v.into_boxed_slice())
+        }
+        .boxed()
     }
 }
 

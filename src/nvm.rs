@@ -421,7 +421,7 @@ mod tests {
             unimplemented!()
         }
 
-        fn identify_ns(&self, _args: IdentifyArgs) -> (CompletionStatus, Box<[u8]>) {
+        fn identify_ns(&self, _args: IdentifyArgs) -> BoxFuture<'_, (CompletionStatus, Box<[u8]>)> {
             unimplemented!()
         }
     }
