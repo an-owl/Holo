@@ -16,6 +16,7 @@ use crate::nvm::controller::processing::admin::features::FeatureId;
 use crate::nvm::controller::processing::admin::log_page::{LogPageArgs, LogPageId, LogPageOffset};
 use crate::nvm::controller::{Admin, Controller};
 use crate::string::Pstr;
+pub use identify::IdentifyArgs;
 use identify::*;
 
 #[derive(Clone)]
@@ -46,6 +47,7 @@ impl AdminCommandProcessor {
                 (CompletionStatus::success(), vec![id])
             }
             IdentifyPage::ActiveNamespaceIdList => {
+                const OUTPUT_COUNT: usize = 1024;
                 if nsid.0 >= NamespaceId::BROADCAST.0 - 1 {
                     error!("Invalid NSID: {}", nsid.0);
                     return (
@@ -53,13 +55,19 @@ impl AdminCommandProcessor {
                         Vec::new(),
                     );
                 }
+                let io_sets = ctl.io_sets.read().await;
+                let iter = io_sets.keys(nsid);
 
-                // fixme: This will need to be fixed when I add actual namespaces
-                warn!("No namespaces");
-                (
-                    CompletionStatus::success(),
-                    vec![vec![0u8; size_of::<u16>() * 1024].into_boxed_slice()],
-                )
+                let mut output = Vec::<u8>::with_capacity(OUTPUT_COUNT * size_of::<NamespaceId>());
+                for (i, nsid) in iter.enumerate() {
+                    if i >= OUTPUT_COUNT {
+                        break;
+                    }
+                    // todo: I think this would be faster to `oputput.set_len()` and write to an index
+                    output.extend_from_slice(nsid.as_bytes());
+                }
+
+                (CompletionStatus::success(), vec![output.into_boxed_slice()])
             }
             IdentifyPage::NamespaceDescriptorList => todo!(),
             IdentifyPage::NvmSetList => todo!(),
