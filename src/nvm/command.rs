@@ -2,7 +2,7 @@ use crate::sgl;
 use bitfield::bitfield;
 use std::fmt::{Debug, Display, Formatter};
 use std::marker::PhantomData;
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
 pub use crate::nvm::controller::processing::admin::log_page::{
     CommandSubmissionAndExecution, CommandSubmissionAndExecutionRelaxations,
@@ -561,6 +561,18 @@ pub enum CommandDataDirection {
     Write = 1,
     Read = 2,
     Bidirectional = 3,
+}
+
+#[repr(u8)]
+#[derive(
+    Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Debug, IntoBytes, Immutable, TryFromBytes,
+)]
+pub enum CommandSet {
+    NvmIo = 0,
+    KeyValue = 1,
+    ZonedNameSpace = 2,
+    SubsystemMemory = 3,
+    ComputationalPrograms = 4,
 }
 
 impl CommandDataDirection {
