@@ -8,7 +8,7 @@ use zerocopy::{Immutable, IntoBytes, TryFromBytes};
 
 #[derive(Debug, Copy, Clone)]
 #[expect(unused)]
-pub(super) struct IdentifyArgs {
+pub struct IdentifyArgs {
     pub(super) cns: IdentifyPage, // sqe pos = 40
     pub(super) cid: ControllerId,
     pub(super) command_specific_id: u16,
@@ -389,7 +389,7 @@ impl NvmCommandSetAttributes {
             sq_ent_size: QueueEntSize::new(6, 6),
             cq_ent_size: QueueEntSize::new(4, 4),
             max_outstanding_commands: 64,
-            number_of_namespaces: 0, // todo: This needs to fetch the actual value from the controller
+            number_of_namespaces: u32::MAX - 1, // This is set to one less than the broadcast value.
             optional_command_support: OptionalNvmCommandSupport::empty(),
             fused_operation_support: 0,
             format_nvm_attributes: FormatNvmAttributes::empty(),
@@ -410,7 +410,10 @@ impl NvmCommandSetAttributes {
                     | SglSupport::TRANSPORT_DATA_BLOCK_DESCRIPTOR.bits(),
             )
             .set_descriptor_threshold(1),
-            max_number_of_allowed_namespaces: 0,
+
+            // This must be equal to or less than `number_of_namespaces`
+            // Or 0 when ANA is disabled (indicates that MNAN = NN)
+            max_number_of_allowed_namespaces: u32::MAX - 1,
             max_domain_namespace_attachments: Unaligned128::new(0),
             max_io_controller_namespace_attachments: 0,
             optimal_aggregated_queue_depth: 32,

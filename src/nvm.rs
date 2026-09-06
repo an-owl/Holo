@@ -286,7 +286,10 @@ impl NamespaceContainer {
 mod tests {
     use super::*;
     use crate::fabric::{Message, PortInformation, Response};
-    use crate::nvm::command::{CompletionQueueEntry, NoHeadPtr, SubmissionQueueEntry};
+    use crate::nvm::command::{
+        CompletionQueueEntry, CompletionStatus, NoHeadPtr, SubmissionQueueEntry,
+    };
+    use crate::nvm::controller::processing::admin::IdentifyArgs;
     use crate::sgl::SglDescriptorRaw;
     use futures_util::FutureExt;
     use futures_util::future::BoxFuture;
@@ -415,6 +418,10 @@ mod tests {
             _data: Vec<Box<[u8]>>,
         ) -> BoxFuture<'a, BoxFuture<'static, (CompletionQueueEntry<NoHeadPtr>, Vec<Box<[u8]>>)>>
         {
+            unimplemented!()
+        }
+
+        fn identify_ns(&self, _args: IdentifyArgs) -> (CompletionStatus, Box<[u8]>) {
             unimplemented!()
         }
     }

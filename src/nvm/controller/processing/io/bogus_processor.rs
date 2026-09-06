@@ -1,22 +1,39 @@
 use crate::nvm::command::CompletionStatus;
-use crate::nvm::controller::processing::io::NvmIoArgs;
+use crate::nvm::controller::processing::io::{NvmIdentifyNs, NvmIoArgs};
+use anyhow::bail;
 use serde::Deserialize;
 
 #[derive(Copy, Clone)]
 pub struct BogusProcessor {
-    block_size: usize,
+    block_size: u64,
+    format_index: u8,
+
+    indicated_capacity: u64,
+    indicated_len: u64,
 }
 
 #[derive(Deserialize)]
 struct BogusProcessorConfig {
-    block_size: usize,
+    block_size: u64,
+    indicated_capacity: u64,
+    indicated_len: u64,
 }
 
 impl BogusProcessor {
     pub fn new(config: &str) -> anyhow::Result<Self> {
         let cfg: BogusProcessorConfig = toml::from_str(config)?;
+
+        let format_index = match cfg.block_size {
+            512 => 0,
+            4096 => 1,
+            _ => bail!("invalid block size: {}", cfg.block_size),
+        };
+
         Ok(Self {
             block_size: cfg.block_size,
+            format_index,
+            indicated_capacity: cfg.indicated_capacity,
+            indicated_len: cfg.indicated_len,
         })
     }
 
@@ -32,7 +49,7 @@ impl BogusProcessor {
         async move {
             (
                 CompletionStatus::success(),
-                vec![vec![0u8; bs * len as usize].into_boxed_slice()],
+                vec![vec![0u8; bs as usize * len as usize].into_boxed_slice()],
             )
         }
     }
@@ -66,5 +83,20 @@ impl super::NvmIoNamespace for BogusProcessor {
         _profile: NvmIoArgs,
     ) -> impl Future<Output = impl Future<Output = CompletionStatus> + Send + 'static> + Send {
         self.write_inner()
+    }
+
+    fn identify(&self) -> NvmIdentifyNs {
+        let cap = if self.indicated_capacity != self.indicated_capacity {
+            super::NsFeatures::THIN_PROVISIONING
+        } else {
+            super::NsFeatures::empty()
+        };
+        NvmIdentifyNs::new(
+            self.indicated_len,
+            self.indicated_capacity,
+            self.indicated_capacity,
+            cap,
+            self.format_index,
+        )
     }
 }
