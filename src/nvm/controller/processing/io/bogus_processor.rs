@@ -12,10 +12,20 @@ pub struct BogusProcessor {
     indicated_len: u64,
 }
 
+const fn cfg_max_int() -> u64 {
+    u64::MAX
+}
+const fn default_bs() -> u64 {
+    4096
+}
+
 #[derive(Deserialize)]
 struct BogusProcessorConfig {
+    #[serde(default = "default_bs")]
     block_size: u64,
+    #[serde(default = "cfg_max_int")]
     indicated_capacity: u64,
+    #[serde(default = "cfg_max_int")]
     indicated_len: u64,
 }
 
