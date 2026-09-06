@@ -841,14 +841,112 @@ enum UnlimitedPowerScale {
     MilliWatt = 2,
 }
 
+#[repr(u8)]
+#[expect(unused)]
+#[derive(Copy, Clone, Debug)]
+pub enum NsDescriptor {
+    IeeeExtendedUniqueId(u64) = 1,
+    NsGUID(u128) = 2,
+    NsUUID(u128) = 3,
+    CommandSetId(crate::nvm::command::CommandSet) = 4,
+}
+
+impl NsDescriptor {
+    pub const fn len(&self) -> usize {
+        let payload = match self {
+            NsDescriptor::IeeeExtendedUniqueId(n) => size_of_val(n),
+            NsDescriptor::NsGUID(n) => size_of_val(n),
+            NsDescriptor::NsUUID(n) => size_of_val(n),
+            NsDescriptor::CommandSetId(n) => size_of_val(n),
+        };
+
+        payload + 4
+    }
+
+    /// Writes `self` into `arr` as the NVMe native representation.
+    ///
+    /// If `self.len() < arr.len()` this will return `Err()` and not bytes will be written.
+    pub fn write_into(&self, arr: &mut [u8]) -> Result<(), ()> {
+        if arr.len() < self.len() {
+            return Err(());
+        }
+
+        let disc: u8 = match self {
+            NsDescriptor::IeeeExtendedUniqueId(_) => 1,
+            NsDescriptor::NsGUID(_) => 2,
+            NsDescriptor::NsUUID(_) => 3,
+            NsDescriptor::CommandSetId(_) => 4,
+        };
+
+        arr[0] = disc;
+        arr[1] = (self.len() - 4) as u8;
+        arr[2..=3].fill(0);
+
+        let payload = match self {
+            NsDescriptor::IeeeExtendedUniqueId(n) => n.as_bytes(),
+            NsDescriptor::NsGUID(n) => n.as_bytes(),
+            NsDescriptor::NsUUID(n) => n.as_bytes(),
+            NsDescriptor::CommandSetId(n) => n.as_bytes(),
+        };
+
+        let tail = 4 + payload.len();
+        arr[4..tail].copy_from_slice(payload);
+
+        Ok(())
+    }
+
+    pub fn push_vec(&self, vec: &mut Vec<u8>) {
+        let v_len = vec.len();
+        vec.resize(self.len() + v_len, 0);
+        // branch is unreachable because we extend the vec so it always have space.
+        let Ok(()) = self.write_into(&mut vec[v_len..]) else {
+            unreachable!()
+        };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nvm::command::CommandSet;
 
     #[test]
     fn id_ctl_size() {
         assert_eq!(4096, size_of::<IdentifyCtl>());
         assert_eq!(256, size_of::<AdminCommandSetAttrs>());
         assert_eq!(1280, size_of::<NvmCommandSetAttributes>());
+    }
+
+    #[test]
+    fn descriptor_buff_write_one() {
+        let mut v = Vec::new();
+        NsDescriptor::CommandSetId(CommandSet::NvmIo).push_vec(&mut v);
+        assert_eq!(v, [4, 1, 0, 0, 0]);
+
+        let mut v = Vec::new();
+        NsDescriptor::CommandSetId(CommandSet::KeyValue).push_vec(&mut v);
+        assert_eq!(v, [4, 1, 0, 0, 1]);
+
+        let mut v = Vec::new();
+        NsDescriptor::IeeeExtendedUniqueId(0xffff_ffff_ffff_ffff).push_vec(&mut v);
+        assert_eq!(
+            v,
+            [1, 8, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+        );
+    }
+
+    #[test]
+    fn descriptor_buff_write_many() {
+        let mut v = Vec::new();
+        NsDescriptor::CommandSetId(CommandSet::NvmIo).push_vec(&mut v);
+        NsDescriptor::IeeeExtendedUniqueId(0xffff_ffff_ffff_ffff).push_vec(&mut v);
+        NsDescriptor::CommandSetId(CommandSet::KeyValue).push_vec(&mut v);
+        assert_eq!(
+            v,
+            [
+                4, 1, 0, 0, 0, 1, 8, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 4, 1, 0,
+                0, 1,
+            ]
+        )
     }
 }
