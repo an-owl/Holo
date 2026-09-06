@@ -9,11 +9,11 @@ use zerocopy::{Immutable, IntoBytes, TryFromBytes};
 #[derive(Debug, Copy, Clone)]
 #[expect(unused)]
 pub struct IdentifyArgs {
-    pub(super) cns: IdentifyPage, // sqe pos = 40
-    pub(super) cid: ControllerId,
-    pub(super) command_specific_id: u16,
-    pub(super) command_set_id: u8,
-    pub(super) uuid_index: u8,
+    pub cns: IdentifyPage, // sqe pos = 40
+    pub cid: ControllerId,
+    pub command_specific_id: u16,
+    pub command_set_id: u8,
+    pub uuid_index: u8,
 }
 
 impl IdentifyArgs {
@@ -44,7 +44,7 @@ impl IdentifyArgs {
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, TryFromBytes, IntoBytes)]
 #[expect(unused)]
-pub(super) enum IdentifyPage {
+pub enum IdentifyPage {
     Namespace = 0,
     Controller = 1,
     ActiveNamespaceIdList = 2,

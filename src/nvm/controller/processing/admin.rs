@@ -8,9 +8,9 @@ use std::sync::Arc;
 use tracing::{debug, error, info, instrument, trace, warn};
 use zerocopy::{IntoBytes, try_transmute};
 
-mod features;
-mod identify;
-pub(crate) mod log_page;
+pub mod features;
+pub mod identify;
+pub mod log_page;
 
 use crate::nvm::controller::processing::admin::features::FeatureId;
 use crate::nvm::controller::processing::admin::log_page::{LogPageArgs, LogPageId, LogPageOffset};
