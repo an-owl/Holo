@@ -1,8 +1,9 @@
 //! This module contains types used for messaging between the controller and command queues.
 
 use futures_util::poll;
-use std::pin::pin;
-use std::task::Poll;
+use std::collections::BTreeMap;
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 /// Creates a new messaging pair.
@@ -112,6 +113,10 @@ impl QueueFifo {
             Poll::Ready(Some(m)) => Ok(Some(m)),
         }
     }
+
+    fn poll_recv(&mut self, cx: &mut std::task::Context) -> Poll<Option<QueueMessage>> {
+        self.rx.poll_recv(cx)
+    }
 }
 
 #[expect(unused)]
@@ -151,9 +156,44 @@ pub(super) enum QueueMessage {
     Test,
 }
 
+pub(super) struct SignalManager<'a> {
+    pub(super) map: &'a mut BTreeMap<u16, (QueueFifo, super::QueueState)>,
+}
+
+impl<'a> SignalManager<'a> {
+    pub(super) fn new(signals: &'a mut BTreeMap<u16, (QueueFifo, super::QueueState)>) -> Self {
+        Self { map: signals }
+    }
+}
+
+impl<'a> futures_util::stream::Stream for SignalManager<'a> {
+    type Item = (u16, Option<QueueMessage>);
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.map.len() == 0 {
+            return Poll::Ready(None);
+        }
+
+        // todo: Add some way to restart the loop.
+        // This will currently read all empty FIFOs that have been previously been polled and are pending.
+        // Restart so we check the **last** checked FIFO until its empty and moves to the next one.
+        // On empty re-check the queues.
+        for (&i, (q, _)) in self.map.iter_mut() {
+            match q.poll_recv(cx) {
+                Poll::Ready(m) => return Poll::Ready(Some((i, m))),
+                Poll::Pending => continue,
+            }
+        }
+
+        Poll::Pending
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nvm::controller::QueueState;
+    use futures_util::StreamExt;
     use std::time::Duration;
 
     #[tokio::test]
@@ -213,5 +253,42 @@ mod tests {
 
         ctl.await.unwrap();
         port.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn signal_agg() {
+        let mut consumers = BTreeMap::new();
+        let mut producers = Vec::new();
+
+        for i in 0..32 {
+            let (ctl, que) = create_fifo();
+            producers.push(ctl);
+            consumers.insert(i, (que, QueueState {}));
+        }
+        let mut agg = SignalManager::new(&mut consumers);
+
+        let mut complete = 0;
+
+        tokio::spawn(async move {
+            for i in (0..32).chain((0..32).rev()) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                producers[i].send(QueueMessage::CommandComplete(1)).unwrap();
+            }
+
+            while let Some(_) = producers.pop() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+
+        while let Some((q, m)) = agg.next().await {
+            match m {
+                Some(QueueMessage::CommandComplete(i)) => complete += i,
+                Some(_) => unreachable!(),
+                None => {
+                    agg.map.remove(&q).unwrap();
+                }
+            }
+        }
+        assert_eq!(complete, 64);
     }
 }
