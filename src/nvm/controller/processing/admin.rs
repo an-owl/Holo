@@ -613,4 +613,88 @@ mod tests {
             .await
             .await;
     }
+
+    #[tokio::test]
+    async fn arbitration() {
+        let sys = Arc::new(Subsystem::new_test());
+
+        let (cf, que) = signalling::create_fifo();
+
+        let ctl = Arc::new(Controller {
+            id: ControllerId(1),
+            arbiter_running: atomic::AtomicBool::new(false),
+            state: ControllerState::new(),
+            inner: tokio::sync::RwLock::new(ControllerInner {
+                host_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
+                subsys_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
+                host_id: 1,
+                admin_queue: que,
+                submission_queues: None,
+                completion_queues: None,
+            }),
+            io_sets: sys.controllers.io_sets.clone(),
+            io_queue: tokio::sync::RwLock::new(BTreeMap::new()),
+        });
+
+        let (port, _host) = MessageOnlyPort::new();
+        let queue = QueueWorker::<Admin> {
+            port: PortReceiver::new(Box::new(port)),
+            subsys: sys,
+            controller: Arc::downgrade(&ctl),
+            fabric_state: Default::default(),
+            queue: tokio::sync::Mutex::new(SubmissionQueue::new(64, 0)),
+            data: tokio::sync::Mutex::new(BTreeMap::new()),
+            signal: tokio::sync::Mutex::new(cf),
+            available_commands: Default::default(),
+            cmd_running: TaskManager::new(),
+            outbound_manager: OutboundManager::new(),
+            _phantom: Default::default(),
+        };
+
+        let proc = AdminCommandProcessor(Arc::new(queue));
+
+        proc.run(
+            SubmissionQueueEntry {
+                header: SqeHeader {
+                    command_opcode: AdminCommand::SetFeatures as u8,
+                    command_options: CommandOptions(0),
+                    command_id: CommandId::new(0),
+                },
+                nsid: NamespaceId(0),
+                dword_2: [0; _],
+                metadata_ptr: 0,
+                data_ptr: SglDescriptorRaw::try_read_from_bytes(&[0u8; 16]).unwrap(),
+                dword_10: [0x0000001, 1, 0, 0, 0, 0],
+            },
+            vec![],
+        )
+        .await
+        .await;
+        assert_eq!(
+            ctl.state.arbitration_size.load(atomic::Ordering::Relaxed),
+            2
+        );
+
+        proc.run(
+            SubmissionQueueEntry {
+                header: SqeHeader {
+                    command_opcode: AdminCommand::SetFeatures as u8,
+                    command_options: CommandOptions(0),
+                    command_id: CommandId::new(0),
+                },
+                nsid: NamespaceId(0),
+                dword_2: [0; _],
+                metadata_ptr: 0,
+                data_ptr: SglDescriptorRaw::try_read_from_bytes(&[0u8; 16]).unwrap(),
+                dword_10: [0x0000001, 0, 0, 0, 0, 0],
+            },
+            vec![],
+        )
+        .await
+        .await;
+        assert_eq!(
+            ctl.state.arbitration_size.load(atomic::Ordering::Relaxed),
+            1
+        )
+    }
 }

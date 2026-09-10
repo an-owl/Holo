@@ -152,7 +152,7 @@ impl IdentifyCtl {
             model_number: Pstr::new_from_str("Holo"),
             firmware_revision: Pstr::new_from_str(env!("CARGO_PKG_VERSION")),
             // I have no particular rationale for this value.
-            recommended_arbitration_burst: 5,
+            recommended_arbitration_burst: 2,
             ieee_oui_id: [0, 0, 0],
             multi_path_cap: MultiPathCapabilities::from_bits_retain(
                 MultiPathCapabilities::MULTI_PORT.bits()

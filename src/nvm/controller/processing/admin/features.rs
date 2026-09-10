@@ -1,6 +1,7 @@
 use crate::nvm::command::{
     CompletionStatus, NvmeCommandStatus, NvmeGenericStatus, SubmissionQueueEntry,
 };
+use bitfield::bitfield;
 use bitflags::{Flags, bitflags};
 use std::num::NonZeroU32;
 use std::sync::atomic::Ordering;
@@ -151,6 +152,21 @@ pub(super) async fn set_features(
 
     debug!("Setting {feature:?}");
     match feature {
+        FeatureId::Arbitration => {
+            let Some(ctl) = cx.0.controller.upgrade() else {
+                return (
+                    CompletionStatus::new_simple(NvmeGenericStatus::InternalDeviceError),
+                    0,
+                );
+            };
+
+            let t = ArbitrationArgs::new(sqe);
+            ctl.state
+                .arbitration_size
+                .store(t.burst_size, Ordering::Relaxed);
+            (CompletionStatus::success(), 0)
+        }
+
         FeatureId::NumberQueues => {
             let Some(ctl) = cx.0.controller.upgrade() else {
                 return (
@@ -270,5 +286,23 @@ bitflags! {
         const DOMAIN_SCOPE = 1 << 24;
         const NVM_SUBSYSTEM_SCOPE = 1 << 25;
         const CONTROLLER_DATA_QUEUE = 1 << 26;
+    }
+}
+
+struct ArbitrationArgs {
+    burst_size: u8,
+}
+
+impl ArbitrationArgs {
+    fn new(sqe: &SubmissionQueueEntry) -> Self {
+        bitfield! {
+            struct ArbitrationRaw(u32);
+            burst_size, _: 2,0;
+        }
+
+        let r = ArbitrationRaw(sqe.dword_10[1]);
+        Self {
+            burst_size: 1 << r.burst_size(),
+        }
     }
 }

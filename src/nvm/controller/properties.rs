@@ -340,6 +340,16 @@ pub(super) struct ControllerState {
     /// Indicates support for the retry field in the submission queue & retry times.
     /// This also allowed returning the [NvmeGenericStatus::CommandInterrupted] status.
     pub(super) advanced_command_retry: AtomicBool,
+
+    /// Arbitration (Feature ID: 0x1): Indicates the size of the arbitration count used
+    /// by the controller of the scheduler.
+    /// A value of 128 or greater indicates an infinite value.
+    ///
+    /// A value of `0` is not allowed.
+    ///
+    /// The value is given by the host as a power of two.
+    /// This field stores the value as a 1-based value.
+    pub(super) arbitration_size: AtomicU8,
 }
 
 impl ControllerState {
@@ -353,6 +363,7 @@ impl ControllerState {
             crashed: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             advanced_command_retry: AtomicBool::new(false),
+            arbitration_size: AtomicU8::new(4),
         }
     }
 
