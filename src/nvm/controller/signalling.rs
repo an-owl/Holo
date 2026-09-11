@@ -89,7 +89,6 @@ impl QueueFifo {
         }
     }
 
-    #[expect(unused)]
     pub(super) fn send(
         &mut self,
         message: ControllerMessage,
@@ -120,6 +119,7 @@ impl QueueFifo {
 }
 
 #[expect(unused)]
+#[derive(Debug)]
 pub(super) enum ControllerMessage {
     /// A message to the queue to start the number of indicated commands.
     /// If the queue does not have enough commands to start then it should respond with [QueueMessage::CommandComplete]
@@ -263,7 +263,7 @@ mod tests {
         for i in 0..32 {
             let (ctl, que) = create_fifo();
             producers.push(ctl);
-            consumers.insert(i, (que, QueueState {}));
+            consumers.insert(i, (que, QueueState::new()));
         }
         let mut agg = SignalManager::new(&mut consumers);
 

@@ -31,6 +31,8 @@ pub(crate) mod processing;
 mod properties;
 mod signalling;
 
+const PARALLEL_COMMANDS: u16 = 64;
+
 pub(super) struct Controller {
     id: ControllerId,
     arbiter_running: atomic::AtomicBool,
@@ -38,6 +40,7 @@ pub(super) struct Controller {
 
     inner: tokio::sync::RwLock<ControllerInner>,
     io_sets: Arc<tokio::sync::RwLock<super::NamespaceContainer>>,
+    io_queue: tokio::sync::RwLock<BTreeMap<u16, (signalling::QueueFifo, QueueState)>>,
 }
 
 impl Controller {
@@ -55,18 +58,18 @@ impl Controller {
                 host_nqn: NvmeQualifiedName::empty(),
                 host_id: 0,
                 admin_queue: signalling::QueueFifo::unbound(),
-                io_queue: BTreeMap::new(),
                 submission_queues: None,
                 completion_queues: None,
             }),
             io_sets,
+            io_queue: tokio::sync::RwLock::new(BTreeMap::new()),
         }
     }
 
     /// Starts the controller arbiter.
     /// This will manage internal controller work, one must be started for each controller.
     #[instrument(skip(self), fields(id = %self.id.0))]
-    pub(super) async fn arbiter(self: Arc<Self>) {
+    async fn arbiter(self: Arc<Self>) {
         self.state.ready.store(true, Ordering::Relaxed);
         debug!("Controller arbiter has nothing to do");
         match self.arbiter_running.compare_exchange(
@@ -75,13 +78,23 @@ impl Controller {
             Ordering::Acquire,
             Ordering::Relaxed,
         ) {
-            Ok(_) => {}
+            Ok(_) => self.arbiter_inner().await,
             Err(_) => {
                 panic!("Controller arbiter already running");
             }
         }
 
         debug!("Arbiter has nothing to do");
+    }
+
+    async fn arbiter_inner(&self) {
+        let a_size = self.state.arbitration_size.load(Ordering::Relaxed);
+        let mut arb = Arbiter::new(a_size as u16);
+
+        loop {
+            let mut l = self.io_queue.write().await;
+            arb.run(&mut l).await;
+        }
     }
 
     /// Configures the controller connection ID's.
@@ -130,17 +143,175 @@ impl Controller {
             && (l.host_id == host_id || l.host_id == 0)
         {
             drop(l);
-            let mut l = self.inner.write().await;
-            let None = l.io_queue.insert(queue_id.get(), queue) else {
-                error!("Queue ID already exists");
-                return Err(GeneralStatus::Command(NvmeCommandStatus::InvalidQueueID));
-            };
+            let mut l = self.io_queue.write().await;
+            match l.insert(queue_id.get(), (queue, QueueState::new())) {
+                None => {}
+                Some(_) => return Err(GeneralStatus::Command(NvmeCommandStatus::InvalidQueueID)),
+            }
             Ok(())
         } else {
             Err(GeneralStatus::Fabrics(
                 FabricsStatus::ConnectInvalidParameters,
             ))
         }
+    }
+}
+
+#[derive(Debug, Copy, Clone)]
+struct Arbiter {
+    /// Total number of commands that we can permit
+    outstanding: u16,
+    /// Remining to permit to this queue
+    arbiter_remain: u8,
+    burst_size: u8,
+    current_qid: u16,
+}
+
+impl Arbiter {
+    const fn new(burst_size: u16) -> Self {
+        Self {
+            outstanding: PARALLEL_COMMANDS,
+            arbiter_remain: 0,
+            burst_size: burst_size as u8,
+            current_qid: 0,
+        }
+    }
+
+    #[instrument(skip(signal))]
+    async fn run(&mut self, signal: &mut BTreeMap<u16, (signalling::QueueFifo, QueueState)>) {
+        ArbiterWait {
+            a: self,
+            signals: signalling::SignalManager::new(signal),
+        }
+        .await
+    }
+
+    fn this_permits(&mut self) -> u16 {
+        // If no permits remain, then we've moved to the next queue.
+        // So we need to reset the count.
+        if self.arbiter_remain == 0 {
+            self.arbiter_remain = self.burst_size;
+        }
+
+        // Get the number of commands that can be sent to the next queue.
+        let t = (self.arbiter_remain as u16).min(self.outstanding);
+        self.arbiter_remain -= t as u8;
+        self.outstanding -= t;
+        t
+    }
+}
+
+struct ArbiterWait<'a, 'b> {
+    a: &'a mut Arbiter,
+    signals: signalling::SignalManager<'b>,
+}
+
+impl ArbiterWait<'_, '_> {
+    /// Returns a range indicating
+    fn submit_queue_range(&self) -> std::ops::Range<u16> {
+        let top = self
+            .signals
+            .map
+            .last_key_value()
+            .map(|(&k, _)| k)
+            .unwrap_or(1);
+        if self.a.current_qid >= top {
+            // last QID is greater than the last QID, Reset the position to the first
+            // 0 is a disallowed key
+            1..u16::MAX
+        } else {
+            self.a.current_qid..u16::MAX
+        }
+    }
+}
+
+impl<'a, 'b> Future for ArbiterWait<'a, 'b> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        while let Poll::Ready(msg) = self.signals.poll_next_unpin(cx) {
+            match msg {
+                None => warn!("No queues for arbiter"),
+                Some((n, None)) => {
+                    self.signals.map.remove(&n);
+                }
+                #[cfg(test)]
+                Some((_, Some(QueueMessage::Test))) => unreachable!(),
+
+                Some((q, Some(QueueMessage::CommandComplete(freed)))) => {
+                    trace!("Queue {q:#x} freed {freed} permits");
+                    self.a.outstanding += freed;
+                }
+                Some((q, Some(QueueMessage::Idle(idle)))) => {
+                    trace!("Queue {q:#x} set to idle {idle}");
+                    let Some((_, s)) = self.signals.map.get_mut(&q) else {
+                        unreachable!();
+                    };
+                    // todo: Should this be atomic?
+                    s.run = !idle;
+                }
+            }
+        }
+        if self.a.outstanding == 0 {
+            trace!("No permits arbitrate");
+            return Poll::Pending;
+        }
+
+        trace!(arbiter_state = ?self.a, "Arbitrating");
+
+        // This is required because we need to be able to tell whether one of the `for` loops processed **all** queues.
+        let Some(first_q) = self.signals.map.first_key_value().map(|(&k, _)| k) else {
+            return Poll::Ready(());
+        };
+
+        while self.a.outstanding != 0 {
+            let range = self.submit_queue_range();
+            // If we don't do the first queue then we cant assert that all NSes are idle.
+            // So action is set to *pretend* we did something before `range.start`
+            let mut action = !range.contains(&first_q);
+            let Self { a, signals } = &mut *self;
+
+            'inner: for (qid, (q, state)) in signals.map.range_mut(range) {
+                if a.outstanding == 0 {
+                    trace!("No permits remain - next queue: {qid:#x}");
+                    a.current_qid = *qid;
+                    break;
+                }
+
+                if state.run {
+                    a.current_qid = *qid;
+                    action = true;
+                    let p = a.this_permits();
+                    trace!("Passing {p} permits to {qid:#x}");
+                    match q.send(ControllerMessage::StartCommands(p)) {
+                        Ok(()) => {}
+                        Err(e) => {
+                            error!("Got {e:?} when passing permits to {qid:#x}");
+                            a.outstanding += p;
+                        }
+                    };
+                    if a.arbiter_remain != 0 {
+                        trace!(
+                            "No permits remain - next queue: {qid:#x} with {} permits pending",
+                            a.arbiter_remain
+                        );
+                        debug_assert!(a.outstanding == 0);
+                        break 'inner;
+                    }
+                } else {
+                    trace!("Queue {qid:#x} is idle");
+                }
+            }
+
+            // This is to detect a condition where all queues are idle.
+            // Without checking, we may loop infinitely unable to send permits to anyone.
+            if !action {
+                trace!("No action, returning early");
+                return Poll::Ready(());
+            }
+        }
+
+        Poll::Ready(())
     }
 }
 
@@ -217,10 +388,21 @@ struct ControllerInner {
     host_id: u128,
 
     admin_queue: signalling::QueueFifo,
-    io_queue: BTreeMap<u16, signalling::QueueFifo>,
 
     submission_queues: Option<NonZeroU32>,
     completion_queues: Option<NonZeroU32>,
+}
+
+struct QueueState {
+    /// Indicates whether the queue is running or idle.
+    /// If false, then the queue should not be given any arbitration permits
+    run: bool,
+}
+
+impl QueueState {
+    fn new() -> Self {
+        Self { run: true }
+    }
 }
 
 #[repr(transparent)]
@@ -1408,14 +1590,21 @@ pub enum IoQueue {}
 
 impl Bound for IoQueue {
     //fixme: Temporarily set to admin, I'll get to it
-    type CommandProcessor = processing::admin::AdminCommandProcessor;
+    type CommandProcessor = processing::io::IoCommandProcessor;
 
     fn immediate(sqe: &SubmissionQueueEntry) -> bool {
         sqe.is_fabric_immediate()
     }
 
-    fn get_cmd_processor(_q: &Arc<QueueWorker<Self>>) -> Self::CommandProcessor {
-        todo!()
+    fn get_cmd_processor(q: &Arc<QueueWorker<Self>>) -> Self::CommandProcessor {
+        let Some(ctl) = q.controller.upgrade() else {
+            panic!("Controller was dropped too early")
+        };
+
+        processing::io::IoCommandProcessor {
+            queue: q.clone(),
+            controller: ctl,
+        }
     }
 }
 pub(super) enum ConnectedQueue {
@@ -1743,11 +1932,11 @@ mod tests {
                 subsys_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
                 host_id: 1,
                 admin_queue: que,
-                io_queue: BTreeMap::new(),
                 submission_queues: None,
                 completion_queues: None,
             }),
             io_sets: sys.controllers.io_sets.clone(),
+            io_queue: tokio::sync::RwLock::new(BTreeMap::new()),
         });
 
         let (port, mut host) = MessageOnlyPort::new();
@@ -1826,5 +2015,89 @@ mod tests {
         let t = obm.futures.lock().await;
         assert_eq!(t.len(), 1);
         return;
+    }
+
+    #[tokio::test]
+    async fn arbiter_idle() {
+        let mut ctl = BTreeMap::new();
+        let mut queues = BTreeMap::new();
+
+        for i in 1..33 {
+            let (ctl_f, que) = signalling::create_fifo();
+            queues.insert(i, (que, QueueState::new()));
+            ctl.insert(i, ctl_f);
+        }
+
+        for (_, f) in ctl.iter_mut() {
+            f.send(QueueMessage::Idle(true)).unwrap();
+        }
+
+        let mut a = Arbiter::new(4);
+        a.run(&mut queues).await;
+
+        assert_eq!(a.outstanding, PARALLEL_COMMANDS)
+    }
+
+    #[tokio::test]
+    async fn arbiter_run_simple() {
+        let mut a = Arbiter::new(4);
+
+        let mut ctl = BTreeMap::new();
+        let mut queues = BTreeMap::new();
+
+        for i in 1..33 {
+            let (ctl_f, que) = signalling::create_fifo();
+            queues.insert(i, (que, QueueState::new()));
+            ctl.insert(i, ctl_f);
+        }
+
+        tokio::spawn(async move {
+            loop {
+                a.run(&mut queues).await;
+            }
+        });
+
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+
+            let mut permit_count = 0;
+            for (_, f) in ctl.range_mut(1..17) {
+                match f.try_recv().await.unwrap() {
+                    Some(ControllerMessage::StartCommands(c @ 4)) => permit_count += c,
+                    err => panic!("unexpected {err:?}"),
+                };
+            }
+            for (_, f) in ctl.range_mut(1..33) {
+                match f.try_recv().await {
+                    Ok(None) => {}
+                    e => panic!("unexpected {e:?}"),
+                }
+            }
+            assert_eq!(permit_count, 64);
+
+            for (_, f) in ctl.range_mut(1..17) {
+                f.send(QueueMessage::CommandComplete(4)).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+
+            let mut permit_count = 0;
+            for (_, f) in ctl.range_mut(17..33) {
+                match f.try_recv().await.unwrap() {
+                    Some(ControllerMessage::StartCommands(c @ 4)) => permit_count += c,
+                    err => panic!("unexpected {err:?}"),
+                };
+            }
+
+            for (_, f) in ctl.range_mut(17..33) {
+                f.send(QueueMessage::CommandComplete(4)).unwrap();
+            }
+            for (_, f) in ctl.range_mut(1..33) {
+                match f.try_recv().await {
+                    Ok(None) => {}
+                    e => panic!("unexpected {e:?}"),
+                }
+            }
+            assert_eq!(permit_count, 64);
+        }
     }
 }

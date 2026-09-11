@@ -433,11 +433,11 @@ mod tests {
                 subsys_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
                 host_id: 1,
                 admin_queue: que,
-                io_queue: BTreeMap::new(),
                 submission_queues: None,
                 completion_queues: None,
             }),
             io_sets: sys.controllers.io_sets.clone(),
+            io_queue: tokio::sync::RwLock::new(BTreeMap::new()),
         });
 
         let (port, _host) = MessageOnlyPort::new();
@@ -496,11 +496,11 @@ mod tests {
                 subsys_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
                 host_id: 1,
                 admin_queue: que,
-                io_queue: BTreeMap::new(),
                 submission_queues: None,
                 completion_queues: None,
             }),
             io_sets: sys.controllers.io_sets.clone(),
+            io_queue: tokio::sync::RwLock::new(BTreeMap::new()),
         });
 
         let (port, _host) = MessageOnlyPort::new();
@@ -570,11 +570,11 @@ mod tests {
                 subsys_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
                 host_id: 1,
                 admin_queue: que,
-                io_queue: BTreeMap::new(),
                 submission_queues: None,
                 completion_queues: None,
             }),
             io_sets: sys.controllers.io_sets.clone(),
+            io_queue: tokio::sync::RwLock::new(BTreeMap::new()),
         });
 
         let (port, _host) = MessageOnlyPort::new();
