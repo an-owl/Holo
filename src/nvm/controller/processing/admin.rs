@@ -437,7 +437,7 @@ mod tests {
                 completion_queues: None,
             }),
             io_sets: sys.controllers.io_sets.clone(),
-            io_queue: tokio::sync::RwLock::new(BTreeMap::new()),
+            io_queue: super::super::super::QueueCollection::new(),
         });
 
         let (port, _host) = MessageOnlyPort::new();
@@ -500,7 +500,7 @@ mod tests {
                 completion_queues: None,
             }),
             io_sets: sys.controllers.io_sets.clone(),
-            io_queue: tokio::sync::RwLock::new(BTreeMap::new()),
+            io_queue: super::super::super::QueueCollection::new(),
         });
 
         let (port, _host) = MessageOnlyPort::new();
@@ -574,7 +574,7 @@ mod tests {
                 completion_queues: None,
             }),
             io_sets: sys.controllers.io_sets.clone(),
-            io_queue: tokio::sync::RwLock::new(BTreeMap::new()),
+            io_queue: super::super::super::QueueCollection::new(),
         });
 
         let (port, _host) = MessageOnlyPort::new();
@@ -633,7 +633,7 @@ mod tests {
                 completion_queues: None,
             }),
             io_sets: sys.controllers.io_sets.clone(),
-            io_queue: tokio::sync::RwLock::new(BTreeMap::new()),
+            io_queue: super::super::super::QueueCollection::new(),
         });
 
         let (port, _host) = MessageOnlyPort::new();

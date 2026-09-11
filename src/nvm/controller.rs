@@ -16,6 +16,7 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Formatter;
+use std::future::poll_fn;
 use std::marker::PhantomData;
 use std::mem::offset_of;
 use std::num::{NonZeroU16, NonZeroU32};
@@ -40,7 +41,7 @@ pub(super) struct Controller {
 
     inner: tokio::sync::RwLock<ControllerInner>,
     io_sets: Arc<tokio::sync::RwLock<super::NamespaceContainer>>,
-    io_queue: tokio::sync::RwLock<BTreeMap<u16, (signalling::QueueFifo, QueueState)>>,
+    io_queue: QueueCollection,
 }
 
 impl Controller {
@@ -62,7 +63,7 @@ impl Controller {
                 completion_queues: None,
             }),
             io_sets,
-            io_queue: tokio::sync::RwLock::new(BTreeMap::new()),
+            io_queue: QueueCollection::new(),
         }
     }
 
@@ -92,7 +93,7 @@ impl Controller {
         let mut arb = Arbiter::new(a_size as u16);
 
         loop {
-            let mut l = self.io_queue.write().await;
+            let mut l = self.io_queue.get_for_arbiter().await;
             arb.run(&mut l).await;
         }
     }
@@ -143,10 +144,9 @@ impl Controller {
             && (l.host_id == host_id || l.host_id == 0)
         {
             drop(l);
-            let mut l = self.io_queue.write().await;
-            match l.insert(queue_id.get(), (queue, QueueState::new())) {
-                None => {}
-                Some(_) => return Err(GeneralStatus::Command(NvmeCommandStatus::InvalidQueueID)),
+            match self.io_queue.insert_queue(queue_id.get(), queue).await {
+                Ok(()) => {}
+                Err(()) => return Err(GeneralStatus::Command(NvmeCommandStatus::InvalidQueueID)),
             }
             Ok(())
         } else {
@@ -402,6 +402,67 @@ struct QueueState {
 impl QueueState {
     fn new() -> Self {
         Self { run: true }
+    }
+}
+
+struct QueueCollection {
+    inner: tokio::sync::RwLock<BTreeMap<u16, (signalling::QueueFifo, QueueState)>>,
+
+    opened: atomic::AtomicBool,
+    wake: futures_util::task::AtomicWaker,
+}
+
+impl QueueCollection {
+    fn new() -> Self {
+        Self {
+            inner: tokio::sync::RwLock::new(BTreeMap::new()),
+            opened: atomic::AtomicBool::new(false),
+            wake: futures_util::task::AtomicWaker::new(),
+        }
+    }
+
+    /// Waits until at least one queue is present.
+    async fn wait_for_queues(&self) {
+        let wait_for_set_queue = |cx: &mut Context| -> Poll<()> {
+            if self.opened.load(Ordering::Relaxed) {
+                Poll::Ready(())
+            } else {
+                self.wake.register(cx.waker());
+                Poll::Pending
+            }
+        };
+
+        loop {
+            if !self.inner.read().await.is_empty() {
+                return;
+            } else {
+                self.opened.store(false, Ordering::Release);
+                poll_fn(wait_for_set_queue).await;
+            }
+        }
+    }
+
+    async fn get_for_arbiter(
+        &self,
+    ) -> tokio::sync::RwLockWriteGuard<'_, BTreeMap<u16, (signalling::QueueFifo, QueueState)>> {
+        self.wait_for_queues().await;
+        self.inner.write().await
+    }
+
+    async fn insert_queue(&self, key: u16, fifo: signalling::QueueFifo) -> Result<(), ()> {
+        match self
+            .inner
+            .write()
+            .await
+            .insert(key, (fifo, QueueState::new()))
+        {
+            None => {
+                self.opened.store(true, Ordering::Release);
+                self.wake.wake();
+                Ok(())
+            }
+            Some(_) => Err(()),
+        }
     }
 }
 
@@ -1936,7 +1997,7 @@ mod tests {
                 completion_queues: None,
             }),
             io_sets: sys.controllers.io_sets.clone(),
-            io_queue: tokio::sync::RwLock::new(BTreeMap::new()),
+            io_queue: QueueCollection::new(),
         });
 
         let (port, mut host) = MessageOnlyPort::new();

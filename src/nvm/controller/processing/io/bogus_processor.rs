@@ -4,7 +4,7 @@ use crate::nvm::controller::processing::io::{NvmIdentifyNs, NvmIoArgs};
 use anyhow::bail;
 use serde::Deserialize;
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug)]
 pub struct BogusProcessor {
     block_size: u64,
     format_index: u8,
