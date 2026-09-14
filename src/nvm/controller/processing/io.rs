@@ -38,7 +38,6 @@ use crate::nvm::controller::processing::admin::identify::IdentifyPage;
 pub use bogus_processor::BogusProcessor;
 
 pub struct IoCommandProcessor {
-    pub(crate) queue: Arc<QueueWorker<IoQueue>>,
     pub(crate) controller: Arc<super::super::Controller>,
 }
 

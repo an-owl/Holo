@@ -1662,10 +1662,7 @@ impl Bound for IoQueue {
             panic!("Controller was dropped too early")
         };
 
-        processing::io::IoCommandProcessor {
-            queue: q.clone(),
-            controller: ctl,
-        }
+        processing::io::IoCommandProcessor { controller: ctl }
     }
 }
 pub(super) enum ConnectedQueue {
