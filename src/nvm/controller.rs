@@ -497,6 +497,8 @@ impl ControllerId {
 
 pub(super) struct QueueWorker<Q> {
     port: PortReceiver,
+    queue_id: u16,
+    controller_id: ControllerId,
     subsys: Arc<super::Subsystem>,
     controller: Weak<Controller>,
     fabric_state: tokio::sync::Mutex<FabricsCommandEngine>,
@@ -516,6 +518,8 @@ impl QueueWorker<Unbound> {
     pub(super) fn new(port: Box<dyn crate::fabric::Port>, subsys: Arc<super::Subsystem>) -> Self {
         Self {
             port: PortReceiver::new(port),
+            queue_id: 0,
+            controller_id: ControllerId::STATIC_AUTO_CTL,
             subsys,
             controller: Weak::<Controller>::new(),
             fabric_state: tokio::sync::Mutex::new(FabricsCommandEngine::default()),
@@ -705,6 +709,8 @@ impl QueueWorker<Unbound> {
 
                                 let this = QueueWorker::<Admin> {
                                     port: self.port,
+                                    queue_id: 0,
+                                    controller_id: controller.id,
                                     subsys: self.subsys,
                                     controller: Arc::downgrade(&controller),
                                     fabric_state: self.fabric_state,
@@ -791,6 +797,8 @@ impl QueueWorker<Unbound> {
 
                                     let this = QueueWorker::<IoQueue> {
                                         port: self.port,
+                                        queue_id: args.queue_id,
+                                        controller_id: controller.id,
                                         subsys: self.subsys,
                                         controller: Arc::downgrade(&controller),
                                         fabric_state: self.fabric_state,
@@ -975,7 +983,7 @@ impl<Q> QueueWorker<Q> {
 }
 
 impl<Q: Bound + 'static> QueueWorker<Q> {
-    #[instrument(skip(self))] // todo: Add queue ID and, controller ID fields.
+    #[instrument(skip(self), fields(queue = %self.queue_id, ctl = %self.controller_id))]
     pub(super) async fn run(self) {
         let this = Arc::new(self);
         loop {
@@ -2000,6 +2008,8 @@ mod tests {
         let (port, mut host) = MessageOnlyPort::new();
         let queue = QueueWorker::<Admin> {
             port: PortReceiver::new(Box::new(port)),
+            queue_id: 0,
+            controller_id: ControllerId(0),
             subsys: sys,
             controller: Arc::downgrade(&ctl),
             fabric_state: Default::default(),

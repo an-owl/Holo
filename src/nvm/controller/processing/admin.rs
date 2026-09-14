@@ -478,6 +478,8 @@ mod tests {
         let (port, _host) = MessageOnlyPort::new();
         let queue = QueueWorker::<Admin> {
             port: PortReceiver::new(Box::new(port)),
+            queue_id: 0,
+            controller_id: ControllerId(0),
             subsys: sys,
             controller: Arc::downgrade(&ctl),
             fabric_state: Default::default(),
@@ -541,6 +543,8 @@ mod tests {
         let (port, _host) = MessageOnlyPort::new();
         let queue = QueueWorker::<Admin> {
             port: PortReceiver::new(Box::new(port)),
+            queue_id: 0,
+            controller_id: ControllerId(0),
             subsys: sys,
             controller: Arc::downgrade(&ctl),
             fabric_state: Default::default(),
@@ -615,6 +619,8 @@ mod tests {
         let (port, _host) = MessageOnlyPort::new();
         let queue = QueueWorker::<Admin> {
             port: PortReceiver::new(Box::new(port)),
+            queue_id: 0,
+            controller_id: ControllerId(0),
             subsys: sys,
             controller: Arc::downgrade(&ctl),
             fabric_state: Default::default(),
@@ -674,6 +680,8 @@ mod tests {
         let (port, _host) = MessageOnlyPort::new();
         let queue = QueueWorker::<Admin> {
             port: PortReceiver::new(Box::new(port)),
+            queue_id: 0,
+            controller_id: ControllerId(0),
             subsys: sys,
             controller: Arc::downgrade(&ctl),
             fabric_state: Default::default(),
