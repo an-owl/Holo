@@ -35,9 +35,21 @@ impl AdminCommandProcessor {
         nsid: NamespaceId,
     ) -> (CompletionStatus, Vec<Box<[u8]>>) {
         debug!("{args:?}");
+
         match args.cns {
-            IdentifyPage::Namespace => todo!(),
-            IdentifyPage::Controller | IdentifyPage::IoCommandIdentifyController => {
+            IdentifyPage::Namespace | IdentifyPage::IoCommandIdentifyNamespace => {
+                let ios = ctl.io_sets.read().await;
+                if let Some(ns) = ios.get(nsid) {
+                    trace!("Using identify_ns() for {nsid:?} - args: {args:?}");
+                    ns.identify_ns(args).map(|(s, d)| (s, vec![d])).await
+                } else {
+                    (
+                        CompletionStatus::new_simple(NvmeGenericStatus::InvalidNamespaceOrFormat),
+                        vec![],
+                    )
+                }
+            }
+            IdentifyPage::Controller => {
                 let ctl_inner = ctl.inner.read().await;
                 let id = Box::new(
                     IdentifyCtl::new(PciId(0, 0), ctl.id, ctl_inner.subsys_nqn.clone()).transmute(),
@@ -58,8 +70,11 @@ impl AdminCommandProcessor {
                 let io_sets = ctl.io_sets.read().await;
                 let iter = io_sets.keys(nsid);
 
+                debug!("Fetching namespace list at {nsid:?}");
+
                 let mut output = Vec::<u8>::with_capacity(OUTPUT_COUNT * size_of::<NamespaceId>());
                 for (i, nsid) in iter.enumerate() {
+                    trace!(nsid = i);
                     if i >= OUTPUT_COUNT {
                         break;
                     }
@@ -88,8 +103,28 @@ impl AdminCommandProcessor {
                     ),
                 }
             }
+            IdentifyPage::IoCommandIdentifyController => {
+                let Ok(command_set): Result<crate::nvm::command::CommandSet, _> =
+                    try_transmute!(args.command_set_id)
+                else {
+                    return (
+                        CompletionStatus::new_simple(NvmeGenericStatus::InvalidCommandOpcode),
+                        Vec::new(),
+                    );
+                };
+                match command_set {
+                    crate::nvm::command::CommandSet::NvmIo => {
+                        let mut rv = Vec::from(super::io::IoIdentifyController::new().as_bytes());
+                        rv.resize(4096, 0);
+                        (CompletionStatus::success(), vec![rv.into_boxed_slice()])
+                    }
+                    _ => (
+                        CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                        Vec::new(),
+                    ),
+                }
+            }
             IdentifyPage::NvmSetList => todo!(),
-            IdentifyPage::IoCommandIdentifyNamespace => todo!(),
             IdentifyPage::ActiveNsIdList => todo!(),
             IdentifyPage::IoCommandIdentifyNsStruct => {
                 let io_sets = ctl.io_sets.read().await;

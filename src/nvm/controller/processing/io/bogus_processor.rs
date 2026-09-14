@@ -1,6 +1,6 @@
 use crate::nvm::command::{CommandSet, CompletionStatus};
 use crate::nvm::controller::processing::admin::identify::NsDescriptor;
-use crate::nvm::controller::processing::io::{NvmIdentifyNs, NvmIoArgs};
+use crate::nvm::controller::processing::io::{IoCmdIdentifyNsDataStruct, NvmIdentifyNs, NvmIoArgs};
 use anyhow::bail;
 use serde::Deserialize;
 
@@ -109,6 +109,10 @@ impl super::NvmIoNamespace for BogusProcessor {
             cap,
             self.format_index,
         )
+    }
+
+    fn cmd_set_ns_struct(&self) -> IoCmdIdentifyNsDataStruct {
+        IoCmdIdentifyNsDataStruct::new(true, super::IoImpacted::Fine)
     }
 
     async fn get_descriptors(&self) -> Vec<NsDescriptor> {

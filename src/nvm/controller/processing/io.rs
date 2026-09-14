@@ -6,7 +6,7 @@ use bitflags::bitflags;
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use holo_nvme::nvm::command::CompletionStatus;
-use std::num::{NonZeroU8, NonZeroU16};
+use std::num::{NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use tracing::{error, info, instrument, trace};
 use zerocopy::{Immutable, IntoBytes, TryFromBytes, Unaligned};
@@ -29,6 +29,8 @@ static LBA_FORMATS: [LbaFormat; 64] = {
     };
     def
 };
+
+const NVM_IO_VERSION: u32 = 0x00010200;
 
 mod bogus_processor;
 pub use super::admin::IdentifyArgs;
@@ -78,11 +80,12 @@ pub trait IoCommandEngine: Send + Sync + 'static {
         data: Vec<Box<[u8]>>,
     ) -> BoxFuture<'a, BoxFuture<'static, (CompletionQueueEntry<NoHeadPtr>, Vec<Box<[u8]>>)>>;
 
-    fn identify_ns(&self, args: IdentifyArgs) -> BoxFuture<(CompletionStatus, Box<[u8]>)>;
+    fn identify_ns(&self, args: IdentifyArgs) -> BoxFuture<'_, (CompletionStatus, Box<[u8]>)>;
 }
 
 #[derive(Clone, Copy, Debug, TryFromBytes, Immutable)]
 #[repr(u8)]
+#[expect(unused)]
 enum NvmCmd {
     Flush = 0x0,
     Write = 0x1,
@@ -128,6 +131,14 @@ pub trait NvmIoNamespace: Send + Sync + 'static {
     ) -> impl Future<Output = impl Future<Output = CompletionStatus> + Send + 'static> + Send;
 
     fn identify(&self) -> impl Future<Output = NvmIdentifyNs> + Send;
+
+    /// This fn is in the code path for handling [IdentifyPage::IoCommandIdentifyNamespace]
+    /// when CSI is set to [crate::nvm::command::CommandSet::NvmIo] and NSID is set to this namespace.
+    fn cmd_set_id_ns(&self) -> IoIdentifyNs {
+        IoIdentifyNs::new()
+    }
+
+    fn cmd_set_ns_struct(&self) -> IoCmdIdentifyNsDataStruct;
 
     /// Returns the namespace descriptors for the namespace.
     ///
@@ -231,9 +242,7 @@ where
         async move {
             let mut v = Vec::with_capacity(4096);
             match args.cns {
-                IdentifyPage::Namespace => {
-                    v.extend_from_slice(self.identify().await.as_bytes());
-                }
+                IdentifyPage::Namespace => v.extend_from_slice(self.identify().await.as_bytes()),
 
                 IdentifyPage::NamespaceDescriptorList => {
                     let descriptors = self.get_descriptors().await;
@@ -243,8 +252,18 @@ where
                     }
                     trace!("Completing with {} bytes", v.len());
                 }
+                IdentifyPage::IoCommandIdentifyNamespace => {
+                    if args.command_set_id == crate::nvm::command::CommandSet::NvmIo as u8 {
+                        v.extend_from_slice(self.cmd_set_id_ns().as_bytes());
+                    } else {
+                        return (
+                            CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                            vec![].into_boxed_slice(),
+                        );
+                    }
+                }
                 IdentifyPage::IoCommandIdentifyNsStruct => {
-                    self.identify().await;
+                    v.extend_from_slice(self.cmd_set_ns_struct().as_bytes())
                 }
                 e => {
                     error!("{e:?} not implemented");
@@ -258,6 +277,7 @@ where
     }
 }
 
+#[expect(unused)]
 pub struct NvmIoArgs {
     pub fua: bool,
 }
@@ -348,7 +368,7 @@ pub struct NvmIdentifyNs {
     num_unique_lba_formats: u8,
     _reserved0: u8,
     key_per_io_data_access_alignment_and_granularity: u32,
-    _reserved1: [u8; 3],
+    _reserved1: [u8; 4],
     ana_group_id: u32,
     _reserved2: [u8; 3],
     ns_attrs: u8,
@@ -380,7 +400,7 @@ impl NvmIdentifyNs {
             capacity: cap,
             utilisation: util,
             features,
-            number_of_lba_formats: 0,
+            number_of_lba_formats: 1,
             formatted_lba_size: FormattedSize::new(format_index, false),
             metadata_capabilities: MetadataCapabilities::empty(),
             e2edata_protection_capabilities: E2EDataProtectionCapabilities::empty(),
@@ -513,6 +533,7 @@ bitflags! {
 }
 
 #[derive(Debug, Copy, Clone, IntoBytes, Immutable)]
+#[expect(unused)]
 struct E2ESettings(u8);
 
 impl E2ESettings {
@@ -542,6 +563,7 @@ bitflags! {
 }
 
 impl DeallocBlockFeatures {
+    #[expect(unused)]
     const fn set_dealloc_read_behaviour(self, behaviour: DeallocationReadBehaviour) -> Self {
         let t = self.0 | !((1 << 3) - 1);
         Self(t | behaviour as u8)
@@ -550,6 +572,7 @@ impl DeallocBlockFeatures {
 
 #[repr(u8)]
 #[derive(Debug, Copy, Clone, IntoBytes, Immutable)]
+#[expect(unused)]
 enum DeallocationReadBehaviour {
     NotReported = 0,
     AllZero = 1,
@@ -580,6 +603,7 @@ struct LbaFormat {
 
 #[repr(u8)]
 #[derive(Debug, Copy, Clone, IntoBytes, Immutable)]
+#[expect(unused)]
 enum RelativePerformance {
     Best,
     Better,
@@ -587,11 +611,262 @@ enum RelativePerformance {
     Degraded,
 }
 
+/// I/O Command Set Specific Identify Controller Data Structure
+///
+/// CNS `0x6` && CSI `0x0`
+#[derive(IntoBytes, Immutable)]
+#[repr(C)]
+pub struct IoIdentifyController {
+    verify_size_limit: Option<NonZeroU8>,
+    write_zeros_limit: Option<NonZeroU8>,
+    write_uncorrectable_limit: Option<NonZeroU8>,
+    dataset_management_range_limit: Option<NonZeroU8>,
+    dataset_management_range_size_limit: Option<NonZeroU32>,
+    dataset_management_size_limit: Option<NonZeroU64>,
+    per_key_io_cap: PerKeyIo,
+    write_zeros_with_deallocate_limit: Option<NonZeroU8>,
+    admin_optional_command_support: AdminOptionalCommandSupport,
+    version: u32,
+    lba_migration_queue_format: u8,
+    _pad: [u8; 7],
+}
+
+impl IoIdentifyController {
+    pub const fn new() -> Self {
+        Self {
+            verify_size_limit: None,
+            write_zeros_limit: None,
+            write_uncorrectable_limit: None,
+            dataset_management_range_limit: None,
+            dataset_management_range_size_limit: None,
+            dataset_management_size_limit: None,
+            per_key_io_cap: PerKeyIo::empty(),
+            write_zeros_with_deallocate_limit: None,
+            admin_optional_command_support: AdminOptionalCommandSupport::empty(),
+            version: NVM_IO_VERSION,
+            lba_migration_queue_format: 0,
+            _pad: [0; _],
+        }
+    }
+}
+
+#[derive(Immutable, IntoBytes)]
+struct PerKeyIo(u8);
+
+#[derive(Immutable, IntoBytes)]
+struct AdminOptionalCommandSupport(u16);
+
+bitflags! {
+    impl PerKeyIo: u8 {
+        const PER_KEY_IO_SUPPORTED = 1 << 0;
+        const PER_KEY_IO_SCOPE = 1 << 1;
+    }
+
+    impl AdminOptionalCommandSupport: u16 {
+        const REPORTING_ALLCOATED_LBA_SUPPORTED = 1 << 0;
+    }
+}
+
+/// I/O Command Set Specific Identify Namespace Data Structure
+///
+/// CNS `0x5`
+#[derive(Immutable, IntoBytes)]
+#[repr(C)]
+pub struct IoIdentifyNs {
+    logical_block_storage_tag: u64,
+    protection_storage_capabilities: u8,
+    protection_format_atr: u8,
+    _reserved: [u8; 2],
+    lba_format: [LbaFormat; 64], // Note: this is the incorrect type
+    namespace_preferred_dealloc_granularity: Option<NonZeroU32>,
+    preferred_read_granularity: Option<NonZeroU32>,
+    preferred_read_alignment: Option<NonZeroU32>,
+    ns_optimal_read_size: Option<NonZeroU32>,
+    preferred_dealloc_align_large: Option<NonZeroU32>,
+    lba_placement_format_shard_size: Option<NonZeroU32>,
+    tracked_lba_allocation_granularity: Option<NonZeroU32>,
+}
+
+impl IoIdentifyNs {
+    pub const fn new() -> Self {
+        Self {
+            logical_block_storage_tag: 0,
+            protection_storage_capabilities: 0,
+            protection_format_atr: 0,
+            _reserved: [0; _],
+            // All zeros
+            lba_format: [LbaFormat {
+                meta_size: 0,
+                lba_size: None,
+                performance: RelativePerformance::Best,
+            }; _],
+            namespace_preferred_dealloc_granularity: None,
+            preferred_read_granularity: None,
+            preferred_read_alignment: None,
+            ns_optimal_read_size: None,
+            preferred_dealloc_align_large: None,
+            lba_placement_format_shard_size: None,
+            tracked_lba_allocation_granularity: None,
+        }
+    }
+}
+
+/// I/O Command Set Independent Identify Namespace data structure
+///
+/// CNS `0x8`
+#[derive(Immutable, IntoBytes)]
+#[repr(C)]
+pub struct IoCmdIdentifyNsDataStruct {
+    common_features: NsCommonFeatures,
+    multi_path_ns_sharing: NsSharing,
+    reservation_caps: ReservationCapabilities,
+    format_progress: FormatProgress,
+    ana_group_id: u32,
+    /// NSATTR field
+    currently_write_protected: bool,
+    _reserved0: u8,
+    nvm_set_id: u16,
+    endurance_group_id: u16,
+    status: NsStatus,
+    per_key_io_status: PerKeyIoStatus,
+    max_key_tag: Option<NonZeroU16>,
+    _reserved1: u16,
+    reachability_group_id: u32,
+}
+
+impl IoCmdIdentifyNsDataStruct {
+    pub const fn new(ready: bool, io_impacted: IoImpacted) -> Self {
+        Self {
+            common_features: NsCommonFeatures::empty(),
+            multi_path_ns_sharing: NsSharing::empty(),
+            reservation_caps: ReservationCapabilities::empty(),
+            format_progress: FormatProgress::NOT_SUPPORTED,
+            ana_group_id: 0,
+            currently_write_protected: false,
+            _reserved0: 0,
+            nvm_set_id: 0,
+            endurance_group_id: 0,
+            status: NsStatus::new(ready, Some(io_impacted)),
+            per_key_io_status: PerKeyIoStatus::empty(),
+            max_key_tag: None,
+            _reserved1: 0,
+            reachability_group_id: 0,
+        }
+    }
+}
+
+#[derive(Immutable, IntoBytes)]
+struct NsCommonFeatures(u8);
+
+#[derive(Immutable, IntoBytes)]
+struct NsSharing(u8);
+
+#[derive(Immutable, IntoBytes)]
+struct ReservationCapabilities(u8);
+
+bitflags! {
+    impl NsCommonFeatures: u8 {
+        /// Indicates that UID for this namespace is never reused.
+        const UID_NO_REUSE = 1 << 3;
+        const ROTATIONAL_MEDIA = 1 << 4;
+        const VOLATILE_WRITE_CACHE_NOT_PRESENT = 1 << 5;
+    }
+
+    impl NsSharing: u8 {
+        const SHARED_NS = 1 << 0;
+        const DISPERSED_NS = 1 << 1;
+    }
+
+    impl ReservationCapabilities: u8 {
+        const PERSIST_THROUGH_POWER_LOSS = 1 << 0;
+        const WRITE_EXCLUSIVE = 1 << 1;
+        const EXCLUSIVE_ACCESS = 1 << 2;
+        const WRITE_EXCLUSIVE_REGISTERENTS_ONLY = 1 << 3;
+        const EXCLUSIVE_ACCESS_REGISTERENTS_ONLY = 1 << 4;
+        const WRITE_EXCLUSIVE_ALL_REGISTRENTS = 1 << 5;
+        const EXCLUSIVE_ACCESS_ALL_REGUSTRENTS = 1 << 6;
+        const IGNORE_EXISTING_KEY = 1 << 7;
+    }
+}
+
+#[derive(Immutable, IntoBytes, Copy, Clone)]
+struct FormatProgress(u8);
+
+impl FormatProgress {
+    const NOT_SUPPORTED: Self = Self(0);
+
+    #[expect(unused)]
+    const SUPPORTED: Self = Self(1 << 7);
+
+    #[expect(unused)]
+    const fn progress(self, progress: u8) -> Self {
+        assert!(progress <= (u8::MAX >> 1));
+        let n = self.0 & !Self::SUPPORTED.0;
+        Self(n | progress)
+    }
+}
+
+#[derive(Immutable, IntoBytes)]
+#[expect(unused)]
+struct NsStatus(u8);
+
+impl NsStatus {
+    const fn new(ready: bool, status: Option<IoImpacted>) -> Self {
+        let status = match status {
+            Some(i) => (i as u8) << 1,
+            None => 0,
+        };
+
+        Self(status | ready as u8)
+    }
+}
+
+#[repr(u8)]
+#[expect(unused)]
+pub enum IoImpacted {
+    Fine = 0x2,
+    Degraded = 0x3,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::mem::offset_of;
     #[test]
     fn nvm_id_size() {
-        assert_eq!(size_of::<NvmIdentifyNs>(), 383);
+        assert_eq!(offset_of!(NvmIdentifyNs, format_progress), 32);
+        assert_eq!(offset_of!(NvmIdentifyNs, preferred_write_granularity), 64);
+        assert_eq!(offset_of!(NvmIdentifyNs, _reserved0), 83);
+        assert_eq!(offset_of!(NvmIdentifyNs, ana_group_id), 92);
+        assert_eq!(offset_of!(NvmIdentifyNs, lba_format), 128);
+        assert_eq!(size_of::<NvmIdentifyNs>(), 384);
+    }
+
+    #[test]
+    fn ident_ctl_size() {
+        assert_eq!(
+            offset_of!(IoIdentifyController, dataset_management_size_limit),
+            8
+        );
+
+        assert_eq!(
+            offset_of!(IoIdentifyController, lba_migration_queue_format),
+            24
+        );
+    }
+
+    #[test]
+    fn identify_ns_size() {
+        assert_eq!(offset_of!(IoIdentifyNs, lba_format), 12);
+        assert_eq!(
+            offset_of!(IoIdentifyNs, namespace_preferred_dealloc_granularity),
+            268
+        );
+        assert_eq!(size_of::<IoIdentifyNs>(), 296)
+    }
+
+    #[test]
+    fn io_identify_ns_struct() {
+        assert_eq!(size_of::<IoCmdIdentifyNsDataStruct>(), 24)
     }
 }
