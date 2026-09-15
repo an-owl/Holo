@@ -3,6 +3,7 @@ use crate::nvm::controller::processing::admin::identify::NsDescriptor;
 use crate::nvm::controller::processing::io::{IoCmdIdentifyNsDataStruct, NvmIdentifyNs, NvmIoArgs};
 use anyhow::bail;
 use serde::Deserialize;
+use tracing::{info, instrument};
 
 #[derive(Copy, Clone, Debug)]
 pub struct BogusProcessor {
@@ -69,12 +70,15 @@ impl BogusProcessor {
 impl super::NvmIoNamespace for BogusProcessor {
     const NAME: &str = "nvm_zero";
 
+    #[instrument(skip(self))]
     fn flush(
         &self,
     ) -> impl Future<Output = impl Future<Output = CompletionStatus> + Send + 'static> + Send {
+        info!("Flush");
         self.write_inner()
     }
 
+    #[instrument(skip(self))]
     fn read(
         &self,
         _offset: u64,
@@ -83,9 +87,11 @@ impl super::NvmIoNamespace for BogusProcessor {
     ) -> impl Future<
         Output = impl Future<Output = (CompletionStatus, Vec<Box<[u8]>>)> + Send + 'static,
     > + Send {
+        info!("Read");
         self.read_inner(len)
     }
 
+    #[instrument(skip(self, _data))]
     fn write(
         &self,
         _offset: u64,
@@ -93,6 +99,7 @@ impl super::NvmIoNamespace for BogusProcessor {
         _data: Vec<Box<[u8]>>,
         _profile: NvmIoArgs,
     ) -> impl Future<Output = impl Future<Output = CompletionStatus> + Send + 'static> + Send {
+        info!("Write");
         self.write_inner()
     }
 

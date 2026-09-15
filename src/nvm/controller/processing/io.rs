@@ -277,6 +277,7 @@ where
 }
 
 #[expect(unused)]
+#[derive(Debug, Clone, Copy)]
 pub struct NvmIoArgs {
     pub fua: bool,
 }
