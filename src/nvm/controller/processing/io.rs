@@ -108,10 +108,14 @@ pub trait NvmIoNamespace: Send + Sync + 'static {
     ) -> impl Future<Output = impl Future<Output = CompletionStatus> + Send + 'static> + Send;
 
     /// Reads `len * lba_size` bytes starting at the LBA `offset`.
+    ///
+    /// The NVMe specification passes the len as a zero-based [`u16`],
+    /// the [IoCommandEngine] must increments this value by one.
+    /// The len will never be greater than `0x10000` and will never be `0`
     fn read(
         &self,
         offset: u64,
-        len: u16,
+        len: u32,
         profile: NvmIoArgs,
     ) -> impl Future<
         Output = impl Future<Output = (CompletionStatus, Vec<Box<[u8]>>)> + Send + 'static,
@@ -121,10 +125,14 @@ pub trait NvmIoNamespace: Send + Sync + 'static {
     ///
     /// If `profile.fua` is set then the data should not be cached and if the namespace is
     /// associated with a file then the file should be flushed after the write operation is completed.
+    ///
+    /// The NVMe specification passes the len as a zero-based [`u16`],
+    /// the [IoCommandEngine] must increments this value by one.
+    /// The len will never be greater than `0x10000` and will never be `0`
     fn write(
         &self,
         offset: u64,
-        len: u16,
+        len: u32,
         data: Vec<Box<[u8]>>,
         profile: NvmIoArgs,
     ) -> impl Future<Output = impl Future<Output = CompletionStatus> + Send + 'static> + Send;
@@ -292,8 +300,9 @@ impl NvmIoArgs {
     }
 
     /// Fetches to operation position and length from the given [SubmissionQueueEntry]
-    fn geom(sqe: &SubmissionQueueEntry) -> (u64, u16) {
-        let len = NvmIoDword12(sqe.dword_10[2]).lba_len() as u16;
+    fn geom(sqe: &SubmissionQueueEntry) -> (u64, u32) {
+        let len_raw = NvmIoDword12(sqe.dword_10[2]).lba_len() as u16;
+        let len = len_raw as u32 + 1;
         let pos_raw = sqe.dword_10[..2].as_bytes().try_into().unwrap();
         let pos = u64::from_be_bytes(pos_raw);
         (pos, len)

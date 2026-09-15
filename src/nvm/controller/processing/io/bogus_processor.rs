@@ -55,7 +55,7 @@ impl BogusProcessor {
 
     async fn read_inner<'a, 'b>(
         &'a self,
-        len: u16,
+        len: u32,
     ) -> impl Future<Output = (CompletionStatus, Vec<Box<[u8]>>)> + 'b {
         let bs = self.block_size;
         async move {
@@ -82,7 +82,7 @@ impl super::NvmIoNamespace for BogusProcessor {
     fn read(
         &self,
         _offset: u64,
-        len: u16,
+        len: u32,
         _profile: NvmIoArgs,
     ) -> impl Future<
         Output = impl Future<Output = (CompletionStatus, Vec<Box<[u8]>>)> + Send + 'static,
@@ -95,7 +95,7 @@ impl super::NvmIoNamespace for BogusProcessor {
     fn write(
         &self,
         _offset: u64,
-        _len: u16,
+        _len: u32,
         _data: Vec<Box<[u8]>>,
         _profile: NvmIoArgs,
     ) -> impl Future<Output = impl Future<Output = CompletionStatus> + Send + 'static> + Send {
