@@ -431,66 +431,27 @@ impl CommandProcessor for AdminCommandProcessor {
 
 #[cfg(test)]
 mod tests {
-    use crate::NvmeQualifiedName;
     use crate::nvm::Subsystem;
     use crate::nvm::command::admin::AdminCommand;
-    use crate::nvm::command::queue::SubmissionQueue;
     use crate::nvm::command::{
         CommandId, CommandOptions, CompletionQueueEntry, CompletionStatus, NamespaceId, NoHeadPtr,
         SqeHeader, SubmissionQueueEntry,
     };
     use crate::nvm::controller::processing::CommandProcessor;
     use crate::nvm::controller::processing::admin::AdminCommandProcessor;
-    use crate::nvm::controller::properties::ControllerState;
-    use crate::nvm::controller::{
-        Admin, Controller, ControllerId, ControllerInner, OutboundManager, QueueWorker,
-        TaskManager, signalling,
-    };
+    use crate::nvm::controller::{Admin, Controller, QueueWorker};
     use crate::nvm::tests::MessageOnlyPort;
     use crate::sgl::SglDescriptorRaw;
-    use holo_nvme::nvm::controller::PortReceiver;
-    use std::collections::BTreeMap;
     use std::sync::{Arc, atomic};
     use zerocopy::{IntoBytes, TryFromBytes};
 
     #[tokio::test]
     async fn id_ctl() {
         let sys = Arc::new(Subsystem::new_test());
-
-        let (cf, que) = signalling::create_fifo();
-
-        let ctl = Arc::new(Controller {
-            id: ControllerId(1),
-            arbiter_running: atomic::AtomicBool::new(false),
-            state: ControllerState::new(),
-            inner: tokio::sync::RwLock::new(ControllerInner {
-                host_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
-                subsys_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
-                host_id: 1,
-                admin_queue: que,
-                submission_queues: None,
-                completion_queues: None,
-            }),
-            io_sets: sys.controllers.io_sets.clone(),
-            io_queue: super::super::super::QueueCollection::new(),
-        });
+        let ctl = Controller::new_test();
 
         let (port, _host) = MessageOnlyPort::new();
-        let queue = QueueWorker::<Admin> {
-            port: PortReceiver::new(Box::new(port)),
-            queue_id: 0,
-            controller_id: ControllerId(0),
-            subsys: sys,
-            controller: Arc::downgrade(&ctl),
-            fabric_state: Default::default(),
-            queue: tokio::sync::Mutex::new(SubmissionQueue::new(64, 0)),
-            data: tokio::sync::Mutex::new(BTreeMap::new()),
-            signal: tokio::sync::Mutex::new(cf),
-            available_commands: Default::default(),
-            cmd_running: TaskManager::new(),
-            outbound_manager: OutboundManager::new(),
-            _phantom: Default::default(),
-        };
+        let queue = QueueWorker::<Admin>::new_test(port, &sys, &ctl, 1);
 
         let proc = AdminCommandProcessor(Arc::new(queue));
 
@@ -521,41 +482,10 @@ mod tests {
     #[tokio::test]
     async fn set_feature_adv_cmd_retry() {
         let sys = Arc::new(Subsystem::new_test());
-
-        let (cf, que) = signalling::create_fifo();
-
-        let ctl = Arc::new(Controller {
-            id: ControllerId(1),
-            arbiter_running: atomic::AtomicBool::new(false),
-            state: ControllerState::new(),
-            inner: tokio::sync::RwLock::new(ControllerInner {
-                host_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
-                subsys_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
-                host_id: 1,
-                admin_queue: que,
-                submission_queues: None,
-                completion_queues: None,
-            }),
-            io_sets: sys.controllers.io_sets.clone(),
-            io_queue: super::super::super::QueueCollection::new(),
-        });
+        let ctl = Controller::new_test();
 
         let (port, _host) = MessageOnlyPort::new();
-        let queue = QueueWorker::<Admin> {
-            port: PortReceiver::new(Box::new(port)),
-            queue_id: 0,
-            controller_id: ControllerId(0),
-            subsys: sys,
-            controller: Arc::downgrade(&ctl),
-            fabric_state: Default::default(),
-            queue: tokio::sync::Mutex::new(SubmissionQueue::new(64, 0)),
-            data: tokio::sync::Mutex::new(BTreeMap::new()),
-            signal: tokio::sync::Mutex::new(cf),
-            available_commands: Default::default(),
-            cmd_running: TaskManager::new(),
-            outbound_manager: OutboundManager::new(),
-            _phantom: Default::default(),
-        };
+        let queue = QueueWorker::<Admin>::new_test(port, &sys, &ctl, 1);
 
         let proc = AdminCommandProcessor(Arc::new(queue));
 
@@ -597,42 +527,10 @@ mod tests {
     #[tokio::test]
     async fn get_log_page_id_ctl() {
         let sys = Arc::new(Subsystem::new_test());
-
-        let (cf, que) = signalling::create_fifo();
-
-        let ctl = Arc::new(Controller {
-            id: ControllerId(1),
-            arbiter_running: atomic::AtomicBool::new(false),
-            state: ControllerState::new(),
-            inner: tokio::sync::RwLock::new(ControllerInner {
-                host_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
-                subsys_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
-                host_id: 1,
-                admin_queue: que,
-                submission_queues: None,
-                completion_queues: None,
-            }),
-            io_sets: sys.controllers.io_sets.clone(),
-            io_queue: super::super::super::QueueCollection::new(),
-        });
+        let ctl = Controller::new_test();
 
         let (port, _host) = MessageOnlyPort::new();
-        let queue = QueueWorker::<Admin> {
-            port: PortReceiver::new(Box::new(port)),
-            queue_id: 0,
-            controller_id: ControllerId(0),
-            subsys: sys,
-            controller: Arc::downgrade(&ctl),
-            fabric_state: Default::default(),
-            queue: tokio::sync::Mutex::new(SubmissionQueue::new(64, 0)),
-            data: tokio::sync::Mutex::new(BTreeMap::new()),
-            signal: tokio::sync::Mutex::new(cf),
-            available_commands: Default::default(),
-            cmd_running: TaskManager::new(),
-            outbound_manager: OutboundManager::new(),
-            _phantom: Default::default(),
-        };
-
+        let queue = QueueWorker::<Admin>::new_test(port, &sys, &ctl, 1);
         let proc = AdminCommandProcessor(Arc::new(queue));
 
         let _t = proc
@@ -658,41 +556,10 @@ mod tests {
     #[tokio::test]
     async fn arbitration() {
         let sys = Arc::new(Subsystem::new_test());
-
-        let (cf, que) = signalling::create_fifo();
-
-        let ctl = Arc::new(Controller {
-            id: ControllerId(1),
-            arbiter_running: atomic::AtomicBool::new(false),
-            state: ControllerState::new(),
-            inner: tokio::sync::RwLock::new(ControllerInner {
-                host_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
-                subsys_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
-                host_id: 1,
-                admin_queue: que,
-                submission_queues: None,
-                completion_queues: None,
-            }),
-            io_sets: sys.controllers.io_sets.clone(),
-            io_queue: super::super::super::QueueCollection::new(),
-        });
+        let ctl = Controller::new_test();
 
         let (port, _host) = MessageOnlyPort::new();
-        let queue = QueueWorker::<Admin> {
-            port: PortReceiver::new(Box::new(port)),
-            queue_id: 0,
-            controller_id: ControllerId(0),
-            subsys: sys,
-            controller: Arc::downgrade(&ctl),
-            fabric_state: Default::default(),
-            queue: tokio::sync::Mutex::new(SubmissionQueue::new(64, 0)),
-            data: tokio::sync::Mutex::new(BTreeMap::new()),
-            signal: tokio::sync::Mutex::new(cf),
-            available_commands: Default::default(),
-            cmd_running: TaskManager::new(),
-            outbound_manager: OutboundManager::new(),
-            _phantom: Default::default(),
-        };
+        let queue = QueueWorker::<Admin>::new_test(port, &sys, &ctl, 1);
 
         let proc = AdminCommandProcessor(Arc::new(queue));
 

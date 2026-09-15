@@ -67,6 +67,26 @@ impl Controller {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn new_test() -> Arc<Self> {
+        Arc::new(Self {
+            id: ControllerId(0),
+            arbiter_running: atomic::AtomicBool::new(false),
+
+            state: properties::ControllerState::new(),
+            inner: tokio::sync::RwLock::new(ControllerInner {
+                subsys_nqn: NvmeQualifiedName::empty(),
+                host_nqn: NvmeQualifiedName::empty(),
+                host_id: 0,
+                admin_queue: signalling::QueueFifo::unbound(),
+                submission_queues: None,
+                completion_queues: None,
+            }),
+            io_sets: Arc::new(tokio::sync::RwLock::new(super::NamespaceContainer::new())),
+            io_queue: QueueCollection::new(),
+        })
+    }
+
     /// Starts the controller arbiter.
     /// This will manage internal controller work, one must be started for each controller.
     #[instrument(skip(self), fields(id = %self.id.0))]
@@ -946,6 +966,43 @@ impl QueueWorker<Unbound> {
 }
 
 impl<Q> QueueWorker<Q> {
+    /// Constructs a new test port with the queue ID `qid`.
+    /// Sanity requirements for [Admin] queues ID are relaxed.
+    /// [IoQueue] must be non-zero for arbitration reasons.
+    #[cfg(test)]
+    fn new_test(
+        port: impl crate::fabric::Port + 'static,
+        sys: &Arc<super::Subsystem>,
+        ctl: &Arc<Controller>,
+        qid: impl TryInto<NonZeroU16>,
+    ) -> Self {
+        let qid = qid
+            .try_into()
+            .map_err(|_| ())
+            .expect("Queue ID must not be `0`");
+
+        let (ctl_f, que) = signalling::create_fifo();
+        let mut f = Box::pin(ctl.io_queue.insert_queue(qid.get(), que));
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        while let Poll::Pending = f.as_mut().poll(&mut cx) {}
+
+        Self {
+            port: PortReceiver::new(Box::new(port)),
+            queue_id: qid.get(),
+            controller_id: ControllerId(0),
+            subsys: sys.clone(),
+            controller: Arc::downgrade(ctl),
+            fabric_state: Default::default(),
+            queue: tokio::sync::Mutex::new(SubmissionQueue::new(64, 0)),
+            data: tokio::sync::Mutex::new(BTreeMap::new()),
+            signal: tokio::sync::Mutex::new(ctl_f),
+            available_commands: Default::default(),
+            cmd_running: TaskManager::new(),
+            outbound_manager: OutboundManager::new(),
+            _phantom: Default::default(),
+        }
+    }
+
     /// Fetches a submission queue entry from the queue that is ready for execution.
     /// Returns the queue head pointer and command data.
     /// If there is no command data then the data vector will be empty.
@@ -1724,7 +1781,6 @@ mod tests {
     use super::super::tests::{MessageOnlyPort, TestPort};
     use super::*;
     use crate::fabric::{Message, PortInformation, Response};
-    use crate::nvm::controller::properties::ControllerState;
     use crate::nvm::{ControllerDynamic, Subsystem};
     use crate::sgl::SglDescriptorRaw;
     use futures_util::future::BoxFuture;
@@ -1986,41 +2042,10 @@ mod tests {
     #[tokio::test]
     async fn identify_controller() {
         let sys = Arc::new(Subsystem::new_test());
-
-        let (cf, que) = signalling::create_fifo();
-
-        let ctl = Arc::new(Controller {
-            id: ControllerId(1),
-            arbiter_running: atomic::AtomicBool::new(false),
-            state: ControllerState::new(),
-            inner: tokio::sync::RwLock::new(ControllerInner {
-                host_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
-                subsys_nqn: NvmeQualifiedName::new(&[0; 256]).unwrap(),
-                host_id: 1,
-                admin_queue: que,
-                submission_queues: None,
-                completion_queues: None,
-            }),
-            io_sets: sys.controllers.io_sets.clone(),
-            io_queue: QueueCollection::new(),
-        });
+        let ctl = Controller::new_test();
 
         let (port, mut host) = MessageOnlyPort::new();
-        let queue = QueueWorker::<Admin> {
-            port: PortReceiver::new(Box::new(port)),
-            queue_id: 0,
-            controller_id: ControllerId(0),
-            subsys: sys,
-            controller: Arc::downgrade(&ctl),
-            fabric_state: Default::default(),
-            queue: tokio::sync::Mutex::new(SubmissionQueue::new(64, 0)),
-            data: tokio::sync::Mutex::new(BTreeMap::new()),
-            signal: tokio::sync::Mutex::new(cf),
-            available_commands: Default::default(),
-            cmd_running: TaskManager::new(),
-            outbound_manager: OutboundManager::new(),
-            _phantom: Default::default(),
-        };
+        let queue = QueueWorker::<Admin>::new_test(port, &sys, &ctl, 1);
 
         tokio::spawn(ctl.clone().arbiter());
         tokio::spawn(queue.run());
