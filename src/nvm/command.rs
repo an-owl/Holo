@@ -283,8 +283,8 @@ pub enum RetryDelay {
 pub trait StatusCodeSet: zerocopy::IntoBytes + zerocopy::Immutable + Copy + Clone {
     const STATUS_SET: u8;
 
-    fn into_raw(self) -> u8 {
-        self.as_bytes()[0] << 1
+    fn into_raw(self) -> u16 {
+        (self.as_bytes()[0] as u16) << 1
     }
     fn into_generic(self) -> GeneralStatus;
 }
@@ -592,5 +592,23 @@ impl CommandDataDirection {
             CommandDataDirection::Write | CommandDataDirection::Bidirectional => true,
             CommandDataDirection::Read | CommandDataDirection::None => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn completion_status_layout() {
+        let cs = CompletionStatus::new_simple(NvmeCommandStatus::InvalidQueueID);
+        assert_eq!((cs.0 >> 1) as u8, NvmeCommandStatus::InvalidQueueID as u8);
+        assert_eq!((cs.0 >> 9) & 0b111, 1);
+    }
+
+    #[test]
+    fn completion_status_layout_lba() {
+        let cs = CompletionStatus::new_simple(NvmeGenericStatus::LbaOutOfRange);
+        assert_eq!((cs.0 >> 1) as u8, NvmeGenericStatus::LbaOutOfRange as u8);
+        assert_eq!((cs.0 >> 9) & 0b111, 0);
     }
 }
