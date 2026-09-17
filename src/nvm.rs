@@ -23,11 +23,11 @@ impl Subsystem {
     /// The configuration mass be passed in the TOML format.
 
     #[instrument(skip_all)]
-    pub fn new<Fab: FabricManagement + crate::fabric::FabricInit>(
+    pub async fn new<Fab: FabricManagement + crate::fabric::FabricInit>(
         config: &str,
     ) -> anyhow::Result<Arc<Self>> {
         let fabrics = locate_fabrics_config(config)?;
-        let io_sets = Arc::new(tokio::sync::RwLock::new(Self::load_drivers(config)?));
+        let io_sets = Arc::new(tokio::sync::RwLock::new(Self::load_drivers(config).await?));
         let subsys = Arc::new(Self {
             controllers: ControllerDynamic::new(io_sets.clone()),
             fabric: Vec::from([Box::new(Fab::init(&fabrics)?) as Box<dyn FabricManagement>]),
@@ -82,7 +82,7 @@ impl Subsystem {
         }
     }
 
-    fn load_drivers(toml: &str) -> anyhow::Result<NamespaceContainer> {
+    async fn load_drivers(toml: &str) -> anyhow::Result<NamespaceContainer> {
         // todo: This is fine for now, but this is wholly inadequate for the future.
         // This must be changed to a driver->processor model, where a driver can output multiple processors.
 
@@ -105,7 +105,11 @@ impl Subsystem {
             let ns = match &**name {
                 processing::io::BogusProcessor::NAME => {
                     processing::io::BogusProcessor::new(&table.to_string())
+                        .map(|e| Arc::new(e) as Arc<dyn processing::io::IoCommandEngine>)
                 }
+                processing::io::FileIo::NAME => processing::io::FileIo::new(&table.to_string())
+                    .await
+                    .map(|e| Arc::new(e) as Arc<dyn processing::io::IoCommandEngine>),
                 e => {
                     warn!("Unknown driver {e}");
                     continue;
@@ -114,7 +118,7 @@ impl Subsystem {
 
             match ns {
                 Ok(p) => {
-                    proc.insert(Arc::new(p));
+                    proc.insert(p);
                 }
                 Err(e) => {
                     warn!("Error loading {name}: {e}");
