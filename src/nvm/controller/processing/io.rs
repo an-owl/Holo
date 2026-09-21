@@ -842,6 +842,7 @@ pub enum IoImpacted {
 mod tests {
     use super::*;
     use std::mem::offset_of;
+
     #[test]
     fn nvm_id_size() {
         assert_eq!(offset_of!(NvmIdentifyNs, format_progress), 32);
@@ -878,5 +879,44 @@ mod tests {
     #[test]
     fn io_identify_ns_struct() {
         assert_eq!(size_of::<IoCmdIdentifyNsDataStruct>(), 24)
+    }
+
+    #[test]
+    fn get_io_args() {
+        let sqe = SubmissionQueueEntry {
+            header: crate::nvm::command::SqeHeader {
+                command_opcode: 0,
+                command_options: zerocopy::transmute!(0u8),
+                command_id: zerocopy::transmute!(0u16),
+            },
+            nsid: crate::nvm::command::NamespaceId(1),
+            dword_2: [0; _],
+            metadata_ptr: 0,
+            data_ptr: zerocopy::transmute!([0u8; 16]),
+            dword_10: [0; _],
+        };
+        let t = NvmIoArgs::from_sqe(&sqe);
+        assert_eq!(t.fua, false);
+        let (pos, len) = NvmIoArgs::geom(&sqe);
+        assert_eq!(pos, 0);
+        assert_eq!(len, 1);
+
+        let sqe = SubmissionQueueEntry {
+            header: crate::nvm::command::SqeHeader {
+                command_opcode: 0,
+                command_options: zerocopy::transmute!(0u8),
+                command_id: zerocopy::transmute!(0u16),
+            },
+            nsid: crate::nvm::command::NamespaceId(1),
+            dword_2: [0; _],
+            metadata_ptr: 0,
+            data_ptr: zerocopy::transmute!([0u8; 16]),
+            dword_10: [0x3fff0, 0, 0x80000000, 7, 0, 0],
+        };
+        let t = NvmIoArgs::from_sqe(&sqe);
+        assert_eq!(t.fua, false);
+        let (pos, len) = NvmIoArgs::geom(&sqe);
+        assert_eq!(pos, 0x3fff0);
+        assert_eq!(len, 1);
     }
 }
