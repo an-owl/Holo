@@ -251,7 +251,10 @@ impl<'a, 'b> Future for ArbiterWait<'a, 'b> {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         while let Poll::Ready(msg) = self.signals.poll_next_unpin(cx) {
             match msg {
-                None => warn!("No queues for arbiter"),
+                None => {
+                    warn!("No queues for arbiter");
+                    break;
+                }
                 Some((n, None)) => {
                     self.signals.map.remove(&n);
                 }
