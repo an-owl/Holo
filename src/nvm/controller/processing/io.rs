@@ -305,7 +305,7 @@ impl NvmIoArgs {
         let len_raw = NvmIoDword12(sqe.dword_10[2]).lba_len() as u16;
         let len = len_raw as u32 + 1;
         let pos_raw = sqe.dword_10[..2].as_bytes().try_into().unwrap();
-        let pos = u64::from_be_bytes(pos_raw);
+        let pos = u64::from_le_bytes(pos_raw);
         (pos, len)
     }
 }
