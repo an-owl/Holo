@@ -1580,11 +1580,12 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
             }
             if self
                 .available_commands
-                .compare_exchange(value, value - 1, Ordering::AcqRel, Ordering::Acquire)
+                .compare_exchange_weak(value, value - 1, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
-                warn!("Ticket contended");
                 return true;
+            } else {
+                warn!("Ticket contended")
             }
         }
     }
