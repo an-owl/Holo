@@ -139,7 +139,6 @@ pub(super) enum ControllerMessage {
     Test2,
 }
 
-#[expect(unused)]
 pub(super) enum QueueMessage {
     /// Indicates that "N" commands have been completed.
     /// Completions should be submitted immediately, they should not be cascaded.

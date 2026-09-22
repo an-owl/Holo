@@ -1046,6 +1046,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
     #[instrument(skip(self), fields(queue = %self.queue_id, ctl = %self.controller_id))]
     pub(super) async fn run(self) {
         let this = Arc::new(self);
+
         loop {
             futures_util::select! {
                 _ = async {
@@ -1065,6 +1066,8 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                         };
                         let completion = completion.unwrap();
 
+                        trace!("Signalling completion to arbiter");
+                        this.signal.lock().await.send(QueueMessage::CommandComplete(1)).expect("Controller queue closed");
                         let cid = completion.0.cid;
                         trace!("Completed {:?}, queueing completion", cid);
                         this.outbound_manager.push(
@@ -1084,7 +1087,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
         }
     }
 
-    async fn handle_signal(&self) {
+    async fn handle_signal(self: &Arc<Self>) {
         if let Some(msg) = self
             .signal
             .lock()
@@ -1099,6 +1102,15 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                     let old = self.available_commands.fetch_add(n, Ordering::Relaxed);
                     if old.checked_add(n).is_none() {
                         panic!("Controller command permit overflow");
+                    }
+
+                    if old == 0 {
+                        debug!("Attempting to start commands from signal");
+                        let mut pos = 0;
+                        while let Some((j, p)) = self.try_start_command(pos).await {
+                            pos = p;
+                            self.cmd_running.push(j).await
+                        }
                     }
                 }
                 ControllerMessage::Reset => todo!(),
@@ -1124,6 +1136,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
             }) => {
                 let sqe: SubmissionQueueEntry = zerocopy::transmute!(command);
 
+                trace!("Received SQE with CID: {}", sqe.header.command_id);
                 if Q::immediate(&sqe) {
                     let head = self.queue.lock().await.skip_cmd();
                     // The command data isn't fetched here.
@@ -1281,8 +1294,9 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                 todo!()
             }
         }
-        debug!("Attempting to start commands");
+        trace!("Ingested");
         if try_start {
+            debug!("Attempting to start commands");
             let mut pos = 0;
             while let Some((j, p)) = self.try_start_command(pos).await {
                 pos = p;
@@ -1309,35 +1323,43 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
         const FETCH_DATA_POS: usize = 64;
 
         // We can only start commands if we have a ticket.
-        if self.cmd_ticket() {
+        if self.has_ticket() {
             let mut count = at;
             let mut queue = self.queue.lock().await;
 
             while let Some(sqe) = queue.inspect(count) {
                 match self.inspect_cmd(sqe).await {
                     Inspected::Ready => {
-                        let Some((sqe, head)) = queue.get(count) else {
-                            unreachable!()
-                        };
-
-                        // If inbound data is required then fetch it from the data manager.
-                        // If not then just construct empty data.
-                        let data = if CommandDataDirection::from_u8(sqe.header.command_opcode)
-                            .inbound()
-                        {
-                            let Some(data) = self.data.lock().await.remove(&sqe.header.command_id)
-                            else {
+                        if self.claim_ticket() {
+                            let Some((sqe, head)) = queue.get(count) else {
                                 unreachable!()
                             };
-                            data
-                        } else {
-                            vec![]
-                        };
 
-                        return self
-                            .try_start_command_inner(head, sqe, data)
-                            .await
-                            .map(|j| (j, count));
+                            trace!(
+                                "Preparing CID: {}, SQ_head {head:#x}",
+                                sqe.header.command_id
+                            );
+
+                            // If inbound data is required then fetch it from the data manager.
+                            // If not then just construct empty data.
+                            let data = if CommandDataDirection::from_u8(sqe.header.command_opcode)
+                                .inbound()
+                            {
+                                let Some(data) =
+                                    self.data.lock().await.remove(&sqe.header.command_id)
+                                else {
+                                    unreachable!()
+                                };
+                                data
+                            } else {
+                                vec![]
+                            };
+
+                            return self
+                                .try_start_command_inner(head, sqe, data)
+                                .await
+                                .map(|j| (j, count));
+                        }
                     }
 
                     Inspected::WaitingForData => {
@@ -1566,7 +1588,14 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
             .await
     }
 
-    fn cmd_ticket(&self) -> bool {
+    fn has_ticket(&self) -> bool {
+        if std::any::TypeId::of::<Q>() == std::any::TypeId::of::<Admin>() {
+            return true;
+        }
+        self.available_commands.load(Ordering::Relaxed) > 0
+    }
+
+    fn claim_ticket(&self) -> bool {
         if std::any::TypeId::of::<Q>() == std::any::TypeId::of::<Admin>() {
             return true;
         }
@@ -1785,6 +1814,7 @@ mod tests {
     use super::super::tests::{MessageOnlyPort, TestPort};
     use super::*;
     use crate::fabric::{Message, PortInformation, Response};
+    use crate::nvm::command::NamespaceId;
     use crate::nvm::{ControllerDynamic, Subsystem};
     use crate::sgl::SglDescriptorRaw;
     use futures_util::future::BoxFuture;
@@ -2195,6 +2225,50 @@ mod tests {
                 }
             }
             assert_eq!(permit_count, 64);
+        }
+    }
+
+    #[tokio::test]
+    async fn io_runs_commands() {
+        let sys = Arc::new(Subsystem::new_test());
+        let ctl = Controller::new_test();
+        let mut io_sets = ctl.io_sets.write().await;
+
+        io_sets.container.insert(
+            NamespaceId(1),
+            Arc::new(
+                processing::io::BogusProcessor::new(
+                    "\
+block_size = 4096
+indicated_capacity = 1
+indicated_len = 1
+        ",
+                )
+                .unwrap(),
+            ),
+        );
+        drop(io_sets);
+
+        let (port, mut host) = MessageOnlyPort::new();
+        let queue = QueueWorker::<IoQueue>::new_test(port, &sys, &ctl, 1);
+
+        tokio::spawn(ctl.clone().arbiter());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::spawn(queue.run());
+
+        for i in 0..0x1000 {
+            info!("Iteration: {i}");
+            host.send(Message::Capsule {
+                command: *include_bytes!("../../tests/packets/command_read_lba_zero"),
+                command_data: Box::new([]),
+            })
+            .await;
+
+            let Response::Capsule { completion, .. } =
+                tokio::time::timeout(Duration::from_millis(1000), host.receive())
+                    .await
+                    .unwrap();
+            assert_eq!(completion[14..16], [0, 0]);
         }
     }
 }
