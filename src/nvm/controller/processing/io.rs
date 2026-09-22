@@ -44,6 +44,7 @@ pub struct IoCommandProcessor {
 }
 
 impl super::CommandProcessor for IoCommandProcessor {
+    #[instrument(skip_all, fields(cid = %sqe.header.command_id))]
     fn run(
         &self,
         sqe: SubmissionQueueEntry,
