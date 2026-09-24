@@ -868,6 +868,7 @@ impl PduReceiver {
             trace!("Read {len} bytes");
         }
         let ptr = this.as_mut_ptr();
+        trace!("data len: {:#x}", data.len());
 
         unsafe { (&raw mut (*ptr).data).write(data) };
         // SAFETY: All fields have either been initialized or are otherwise valid or disabled.
@@ -944,6 +945,7 @@ impl DataHopper {
                 };
 
                 self.arbiter = current;
+                self.outstanding_r2t += 1;
                 return Some(rc);
             } else {
                 current += 1;
@@ -1054,7 +1056,7 @@ struct StagedData {
     tag: TransferTag,
     total_len: u32,
 
-    poisoned: Option<Message>,
+    poisoned: Option<FabricError>,
     outstanding: u32,
     requested: u32,
     received_len: u32,
@@ -1158,7 +1160,7 @@ impl StagedData {
         let should_be_last = {
             let is_full_request = (self.received_len as usize + pdu.data.len())
                 % Self::DATA_REQUEST_LEN as usize
-                != 0;
+                == 0;
             let is_truncated_request =
                 (self.received_len as usize + pdu.data.len()) == self.total_len as usize;
             is_truncated_request | is_full_request
@@ -1184,14 +1186,23 @@ impl StagedData {
         }
         self.received_len += data_len as u32;
 
+        let data = std::mem::replace(&mut pdu.data, Vec::new().into_boxed_slice());
+        self.data.push(data);
+
         match self.received_len.cmp(&self.total_len) {
             Ordering::Less => Ok(None),
             Ordering::Equal => {
                 let command = std::mem::replace(&mut self.command, Self::UNUSED_COMMAND);
-                Ok(Some(self.poisoned.take().unwrap_or(Message::CommandData {
-                    command_id: command,
-                    data: std::mem::take(&mut self.data),
-                })))
+
+                if let Some(err) = self.poisoned.take() {
+                    Ok(Some(Message::FabricError(err)))
+                } else {
+                    let data = std::mem::take(&mut self.data);
+                    Ok(Some(Message::CommandData {
+                        command_id: command,
+                        data,
+                    }))
+                }
             }
             Ordering::Greater => {
                 self.command = Self::UNUSED_COMMAND;
@@ -1223,6 +1234,7 @@ mod tests {
     use std::net::Ipv4Addr;
     use std::time::Duration;
     use tokio::time::timeout;
+    use zerocopy::try_transmute;
 
     macro_rules! timeout {
         ($ex:expr) => {
@@ -1501,5 +1513,64 @@ mod tests {
         .unwrap();
 
         fork.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn request_out_capsule_data_large_aligned() {
+        const REQ_BYTES: usize = 0x10_000;
+
+        let (port, mut host) = get_test_ports().await;
+        let mut h2c_data_header: pdu::H2CData = try_transmute!(*include_bytes!(
+            "../../tests/packets/tcp-pdu/h2c_data_header"
+        ))
+        .unwrap();
+        let mut r2t_expected: ReadyToTransfer = try_transmute!(*include_bytes!(
+            "../../tests/packets/tcp-pdu/r2t_header_generic"
+        ))
+        .unwrap();
+
+        let ctl_task = tokio::spawn(async move {
+            port.receive_data(
+                1,
+                crate::sgl::SglDescriptorRaw::new(
+                    0,
+                    REQ_BYTES as u32,
+                    crate::sgl::DescriptorTag::new(5, 0xa),
+                ),
+            )
+            .unwrap();
+
+            let mut v = Vec::new();
+            match port.receive().await {
+                Ok(Message::CommandData {
+                    data,
+                    command_id: 1,
+                }) => {
+                    for i in data {
+                        v.extend_from_slice(&*i);
+                    }
+                }
+                e => panic!("Unexpected message {:?}", e),
+            }
+
+            assert_eq!(v.len(), REQ_BYTES);
+        });
+
+        for pos in (0..(REQ_BYTES as u32)).step_by(StagedData::DATA_REQUEST_LEN as usize) {
+            let mut v = vec![0u8; pdu::R2T_LEN];
+            host.read(&mut v).await.unwrap();
+            r2t_expected.data_offset = pos;
+            r2t_expected.requested_data_len = REQ_BYTES as u32 / 2;
+            assert_eq!(r2t_expected.as_bytes(), v.as_slice());
+
+            h2c_data_header.data_offset = pos;
+            h2c_data_header.data_length = REQ_BYTES as u32 / 2;
+
+            host.write(h2c_data_header.as_bytes()).await.unwrap();
+            let out_buff = vec![0u8; REQ_BYTES / 2];
+            host.write(&out_buff).await.unwrap();
+        }
+
+        ctl_task.await.unwrap();
     }
 }
