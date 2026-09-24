@@ -961,7 +961,7 @@ impl DataHopper {
             .staged
             .iter_mut()
             .enumerate()
-            .find(|(_, s)| !s.is_unused())
+            .find(|(_, s)| s.is_unused())
         {
             Some((i, _)) => {
                 self.staged[i].reset(cid, data_len);
@@ -1794,6 +1794,62 @@ mod tests {
         timeout!(host.write(h2c_data_header.as_bytes())).unwrap();
         let out = [0; REQ_BYTES];
         host.write(&out).await.unwrap();
+
+        ctl_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn request_out_capsule_data_parallel_transfers() {
+        const REQ_BYTES: usize = 0x8000;
+        const OP_RANGE: std::ops::Range<u16> = 1..9;
+
+        let (port, mut host) = get_test_ports().await;
+        let mut h2c_data_header: pdu::H2CData = try_transmute!(*include_bytes!(
+            "../../tests/packets/tcp-pdu/h2c_data_header"
+        ))
+        .unwrap();
+        let ctl_task = tokio::spawn(async move {
+            for i in OP_RANGE {
+                port.receive_data(
+                    i,
+                    crate::sgl::SglDescriptorRaw::new(
+                        0,
+                        REQ_BYTES as u32,
+                        crate::sgl::DescriptorTag::new(5, 0xa),
+                    ),
+                )
+                .unwrap();
+            }
+
+            for _ in OP_RANGE {
+                match port.receive().await {
+                    Ok(Message::CommandData {
+                        data: _,
+                        command_id: _,
+                    }) => {}
+                    e => panic!("Unexpected message {:?}", e),
+                }
+            }
+        });
+
+        h2c_data_header.transfer_tag = 0;
+        h2c_data_header.data_offset = 0;
+        h2c_data_header.data_length = REQ_BYTES as u32;
+        let v = vec![0u8; REQ_BYTES];
+
+        for _ in OP_RANGE {
+            let mut r2t_buff = [0u8; pdu::R2T_LEN];
+            timeout!(host.read(&mut r2t_buff)).unwrap();
+            let r2t: &ReadyToTransfer =
+                zerocopy::TryFromBytes::try_ref_from_bytes(&r2t_buff).unwrap();
+            let profile = (r2t.capsule_id, r2t.transfer_tag);
+
+            h2c_data_header.command_capsule_id = profile.0;
+            h2c_data_header.transfer_tag = profile.1;
+
+            timeout!(host.write(h2c_data_header.as_bytes())).unwrap();
+            timeout!(host.write(&v)).unwrap();
+        }
 
         ctl_task.await.unwrap();
     }
