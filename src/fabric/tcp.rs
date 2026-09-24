@@ -1516,6 +1516,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn request_out_capsule_data_aligned() {
+        const REQ_BYTES: usize = 0x8_000;
+
+        let (port, mut host) = get_test_ports().await;
+        let mut h2c_data_header: pdu::H2CData = try_transmute!(*include_bytes!(
+            "../../tests/packets/tcp-pdu/h2c_data_header"
+        ))
+        .unwrap();
+
+        let ctl_task = tokio::spawn(async move {
+            port.receive_data(
+                1,
+                crate::sgl::SglDescriptorRaw::new(
+                    0,
+                    REQ_BYTES as u32,
+                    crate::sgl::DescriptorTag::new(5, 0xa),
+                ),
+            )
+            .unwrap();
+
+            let mut v = Vec::new();
+            match port.receive().await {
+                Ok(Message::CommandData {
+                    data,
+                    command_id: 1,
+                }) => {
+                    for i in data {
+                        v.extend_from_slice(&*i);
+                    }
+                }
+                e => panic!("Unexpected message {:?}", e),
+            }
+
+            assert_eq!(v.len(), REQ_BYTES);
+        });
+
+        let mut r2t = [0u8; pdu::R2T_LEN];
+
+        host.read(&mut r2t).await.unwrap();
+        assert_eq!(r2t[0], PDUType::R2T as u8);
+
+        h2c_data_header.data_offset = 0;
+        h2c_data_header.data_length = REQ_BYTES as u32;
+
+        host.write(h2c_data_header.as_bytes()).await.unwrap();
+        let out_buff = vec![0u8; REQ_BYTES];
+        host.write(&out_buff).await.unwrap();
+
+        ctl_task.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn request_out_capsule_data_large_aligned() {
         const REQ_BYTES: usize = 0x10_000;
 
@@ -1570,6 +1622,178 @@ mod tests {
             let out_buff = vec![0u8; REQ_BYTES / 2];
             host.write(&out_buff).await.unwrap();
         }
+
+        ctl_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn request_out_capsule_data_large_aligned_many() {
+        const REQ_BYTES: usize = 0x10_000;
+        const TRIES: usize = 512;
+
+        let (port, mut host) = get_test_ports().await;
+        let mut h2c_data_header: pdu::H2CData = try_transmute!(*include_bytes!(
+            "../../tests/packets/tcp-pdu/h2c_data_header"
+        ))
+        .unwrap();
+
+        let ctl_task = tokio::spawn(async move {
+            for _ in 0..TRIES {
+                port.receive_data(
+                    1,
+                    crate::sgl::SglDescriptorRaw::new(
+                        0,
+                        REQ_BYTES as u32,
+                        crate::sgl::DescriptorTag::new(5, 0xa),
+                    ),
+                )
+                .unwrap();
+
+                let mut v = Vec::new();
+                match timeout!(port.receive()) {
+                    Ok(Message::CommandData {
+                        data,
+                        command_id: 1,
+                    }) => {
+                        for i in data {
+                            v.extend_from_slice(&*i);
+                        }
+                    }
+                    Ok(m) => panic!("Unexpected message {m:?}"),
+                    Err(e) => panic!("Unexpected message {:?}", e.backtrace()),
+                }
+
+                assert_eq!(v.len(), REQ_BYTES);
+            }
+        });
+
+        for _ in 0..TRIES {
+            for pos in (0..(REQ_BYTES as u32)).step_by(StagedData::DATA_REQUEST_LEN as usize) {
+                let mut v = vec![0u8; pdu::R2T_LEN];
+                host.read(&mut v).await.unwrap();
+                assert_eq!(v[0], PDUType::R2T as u8);
+                let r2t: &ReadyToTransfer =
+                    zerocopy::TryFromBytes::try_ref_from_bytes(v.as_slice()).unwrap();
+
+                h2c_data_header.transfer_tag = r2t.transfer_tag;
+                h2c_data_header.data_offset = pos;
+                h2c_data_header.data_length = REQ_BYTES as u32 / 2;
+
+                timeout!(host.write(h2c_data_header.as_bytes())).unwrap();
+                let out_buff = vec![0u8; REQ_BYTES / 2];
+                timeout!(host.write(&out_buff)).unwrap();
+            }
+        }
+
+        ctl_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn request_out_capsule_data_aligned_host_split() {
+        const REQ_BYTES: usize = 0x8_000;
+        const SPLIT: usize = 2;
+
+        let (port, mut host) = get_test_ports().await;
+        let mut h2c_data_header: pdu::H2CData = try_transmute!(*include_bytes!(
+            "../../tests/packets/tcp-pdu/h2c_data_header"
+        ))
+        .unwrap();
+
+        let ctl_task = tokio::spawn(async move {
+            port.receive_data(
+                1,
+                crate::sgl::SglDescriptorRaw::new(
+                    0,
+                    REQ_BYTES as u32,
+                    crate::sgl::DescriptorTag::new(5, 0xa),
+                ),
+            )
+            .unwrap();
+
+            let mut v = Vec::new();
+            match port.receive().await {
+                Ok(Message::CommandData {
+                    data,
+                    command_id: 1,
+                }) => {
+                    for i in data {
+                        v.extend_from_slice(&*i);
+                    }
+                }
+                e => panic!("Unexpected message {:?}", e),
+            }
+
+            assert_eq!(v.len(), REQ_BYTES);
+        });
+
+        let mut r2t = [0u8; pdu::R2T_LEN];
+        timeout!(host.read(&mut r2t)).unwrap();
+        let r2t: &ReadyToTransfer = zerocopy::TryFromBytes::try_ref_from_bytes(&r2t).unwrap();
+        let v = vec![0u8; REQ_BYTES / SPLIT];
+        for i in (0..REQ_BYTES).step_by(REQ_BYTES / SPLIT) {
+            h2c_data_header.command_capsule_id = 1;
+            h2c_data_header.transfer_tag = r2t.transfer_tag;
+            h2c_data_header.data_offset = i as u32;
+            h2c_data_header.data_length = (REQ_BYTES / SPLIT) as u32;
+
+            host.write(h2c_data_header.as_bytes()).await.unwrap();
+            host.write(v.as_slice()).await.unwrap();
+        }
+
+        ctl_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn request_out_capsule_data_unaligned() {
+        const REQ_BYTES: usize = 64;
+
+        let (port, mut host) = get_test_ports().await;
+        let mut h2c_data_header_raw =
+            *include_bytes!("../../tests/packets/tcp-pdu/h2c_data_header");
+        let h2c_data_common: &mut CommonHeader =
+            zerocopy::TryFromBytes::try_mut_from_prefix(&mut h2c_data_header_raw)
+                .unwrap()
+                .0;
+        h2c_data_common.pdu_length = (pdu::C2H_DATA_LEN + REQ_BYTES) as u32;
+        let h2c_data_header: &mut pdu::H2CData =
+            zerocopy::TryFromBytes::try_mut_from_bytes(&mut h2c_data_header_raw).unwrap();
+        let ctl_task = tokio::spawn(async move {
+            port.receive_data(
+                1,
+                crate::sgl::SglDescriptorRaw::new(
+                    0,
+                    REQ_BYTES as u32,
+                    crate::sgl::DescriptorTag::new(5, 0xa),
+                ),
+            )
+            .unwrap();
+
+            let mut v = Vec::new();
+            match port.receive().await {
+                Ok(Message::CommandData {
+                    data,
+                    command_id: 1,
+                }) => {
+                    for i in data {
+                        v.extend_from_slice(&*i);
+                    }
+                }
+                e => panic!("Unexpected message {:?}", e),
+            }
+
+            assert_eq!(v.len(), REQ_BYTES);
+        });
+
+        let mut r2t = [0u8; pdu::R2T_LEN];
+        timeout!(host.read(&mut r2t)).unwrap();
+        assert_eq!(r2t[0], PDUType::R2T as u8);
+        let r2t: &ReadyToTransfer = zerocopy::TryFromBytes::try_ref_from_bytes(&r2t).unwrap();
+        h2c_data_header.transfer_tag = r2t.transfer_tag;
+        h2c_data_header.data_offset = 0u32;
+        h2c_data_header.data_length = REQ_BYTES as u32;
+        timeout!(host.write(h2c_data_header.as_bytes())).unwrap();
+        let out = [0; REQ_BYTES];
+        host.write(&out).await.unwrap();
 
         ctl_task.await.unwrap();
     }
