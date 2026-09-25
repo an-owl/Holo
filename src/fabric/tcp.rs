@@ -1093,6 +1093,7 @@ impl StagedData {
         debug_assert!(self.is_unused());
         self.received_len = 0;
         self.total_len = 0;
+        self.requested = 0;
         self.data.clear();
 
         self.command = cid;
