@@ -15,7 +15,7 @@ use std::future::Future;
 use std::io::{IoSlice, IoSliceMut};
 use std::mem::offset_of;
 use std::net::{IpAddr, SocketAddr};
-use std::num::NonZero;
+use std::num::{NonZero, NonZeroU32};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -148,8 +148,10 @@ impl TcpPort {
 
     /// Sets the maximum outstanding R2T threshold.
     fn set_r2t(&self, r2t: NonZero<u32>) {
+        trace!("MAX R2T set to {r2t}");
         self.maximum_r2t
             .store(r2t.get(), std::sync::atomic::Ordering::Relaxed);
+        self.data.try_lock().unwrap().set_max_r2t(r2t);
     }
 
     /// Gets the maximum outstanding R2T PDU count.
@@ -352,11 +354,7 @@ impl TcpPort {
 
     async fn try_request_transfer(&self) -> Option<ReadyToTransfer> {
         let mut hopper = self.data.lock().await;
-        if self.maximum_r2t.load(std::sync::atomic::Ordering::Relaxed) >= hopper.outstanding_r2t {
-            hopper.request_data()
-        } else {
-            None
-        }
+        hopper.request_data()
     }
 
     async fn send_cqe(&self, completion: [u8; 16]) -> std::io::Result<()> {
@@ -863,9 +861,16 @@ impl PduReceiver {
 
         while !vs.is_empty() {
             stream.readable().await?;
-            let len = stream.try_read_vectored(vs)?;
-            IoSliceMut::advance_slices(&mut vs, len);
-            trace!("Read {len} bytes");
+            match stream.try_read_vectored(vs) {
+                Ok(len) => {
+                    IoSliceMut::advance_slices(&mut vs, len);
+                    trace!("Read {len} bytes");
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    trace!("Unable to read whole PDU: relaxing")
+                }
+                Err(e) => return Err(e)?,
+            };
         }
         let ptr = this.as_mut_ptr();
         trace!("data len: {:#x}", data.len());
@@ -917,7 +922,7 @@ struct DataHopper {
     /// Maps a command ID to an index.
     map: BTreeMap<u16, usize>,
     staged: Vec<StagedData>,
-    outstanding_r2t: u32,
+    max_r2t: u32,
 }
 
 #[derive(Debug, Copy, Clone, Ord, PartialOrd, Eq, PartialEq)]
@@ -929,8 +934,13 @@ impl DataHopper {
             arbiter: 0,
             map: BTreeMap::new(),
             staged: Vec::new(),
-            outstanding_r2t: 0,
+            max_r2t: 0,
         }
+    }
+
+    fn set_max_r2t(&mut self, max_r2t: NonZeroU32) {
+        assert_eq!(self.max_r2t, 0, "R2T already set");
+        self.max_r2t = max_r2t.get();
     }
 
     /// Fetches a [ReadyToTransfer] from one of the internal [StagedData]'s chosen using fair arbitration.
@@ -940,12 +950,11 @@ impl DataHopper {
         let mut iter = LoopedIter::new(&mut self.staged, self.arbiter.checked_sub(1).unwrap_or(0));
         while let Some(staged) = iter.next() {
             if !staged.is_unused() {
-                let Some(rc) = staged.new_request() else {
+                let Some(rc) = staged.new_request(self.max_r2t) else {
                     continue;
                 };
 
                 self.arbiter = current;
-                self.outstanding_r2t += 1;
                 return Some(rc);
             } else {
                 current += 1;
@@ -998,10 +1007,6 @@ impl DataHopper {
                 core::any::type_name::<Self>()
             );
         };
-
-        if header.is_last() {
-            self.outstanding_r2t -= 1;
-        }
 
         {
             let cid = header.command_capsule_id;
@@ -1091,13 +1096,8 @@ impl StagedData {
 
     fn reset(&mut self, cid: u16, data_len: u32) {
         debug_assert!(self.is_unused());
-        self.received_len = 0;
-        self.total_len = 0;
-        self.requested = 0;
-        self.data.clear();
-
-        self.command = cid;
-        self.total_len = data_len;
+        let tag = self.tag;
+        *self = Self::new(tag, cid, data_len)
     }
 
     /// Create a [ReadyToTransfer] PDU to be submitted to the controller and readies `self` to receive data.
@@ -1105,7 +1105,8 @@ impl StagedData {
     /// All Requests are [Self::DATA_REQUEST_LEN] unless truncated to the actual data length.
     #[must_use]
     #[instrument(skip(self), level = "trace")]
-    fn new_request(&mut self) -> Option<ReadyToTransfer> {
+    fn new_request(&mut self, max_r2t: u32) -> Option<ReadyToTransfer> {
+        assert!(max_r2t > 0);
         trace!("Generating new R2T");
         trace!("CID: {} - {:?}", self.command, self.tag);
         trace!("Total len: {}", self.total_len);
@@ -1116,6 +1117,9 @@ impl StagedData {
 
         if self.requested == self.total_len {
             trace!("Failed: All data requested");
+            return None;
+        } else if self.outstanding >= max_r2t {
+            trace!("All R2T sent - {} of {max_r2t}", self.outstanding);
             return None;
         }
 
@@ -1269,6 +1273,10 @@ mod tests {
             data_alignment: 4.into(),
             data: tokio::sync::Mutex::new(DataHopper::new()),
         };
+        port.data
+            .try_lock()
+            .unwrap()
+            .set_max_r2t(1u32.try_into().unwrap());
 
         (port, host)
     }
