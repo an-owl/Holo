@@ -1231,7 +1231,14 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
             Ok(Message::CommandData { command_id, data }) => {
                 trace!("Got command data");
                 let cid = CommandId::new(command_id);
-                self.data.lock().await.insert(cid, data);
+                use std::collections::btree_map::Entry;
+                match self.data.lock().await.entry(cid) {
+                    Entry::Occupied(mut entry) => *entry.get_mut() = data,
+                    Entry::Vacant(entry) => {
+                        warn!("Command data entry was not setup");
+                        entry.insert(data);
+                    }
+                }
                 Ok(IngestState::None)
             }
             Ok(Message::FabricError(e)) => {
@@ -1363,12 +1370,12 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                     }
 
                     Inspected::WaitingForData => {
-                        debug!(cid = ?sqe.header.command_id, "Feting data");
                         if count < FETCH_DATA_POS
-                            || !sqe
+                            && !sqe
                                 .state()
                                 .contains(super::command::queue::EntryState::FETCHED_DATA)
                         {
+                            debug!(cid = ?sqe.header.command_id, "Fetching data");
                             if sqe.data_ptr.len() > 0 {
                                 let Ok(()) = self
                                     .port
@@ -1399,6 +1406,8 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                                 };
                             }
                             sqe.fetched_data();
+                        } else {
+                            trace!(cid = %sqe.header.command_id, "Not fetching data")
                         }
                     }
                 }
