@@ -918,7 +918,6 @@ impl PduReceiver {
 }
 
 struct DataHopper {
-    arbiter: usize,
     /// Maps a command ID to an index.
     map: BTreeMap<u16, usize>,
     staged: Vec<StagedData>,
@@ -931,7 +930,6 @@ struct TransferTag(u16);
 impl DataHopper {
     const fn new() -> Self {
         Self {
-            arbiter: 0,
             map: BTreeMap::new(),
             staged: Vec::new(),
             max_r2t: 0,
@@ -945,19 +943,13 @@ impl DataHopper {
 
     /// Fetches a [ReadyToTransfer] from one of the internal [StagedData]'s chosen using fair arbitration.
     fn request_data(&mut self) -> Option<ReadyToTransfer> {
-        let mut current = self.arbiter;
-
-        let mut iter = LoopedIter::new(&mut self.staged, self.arbiter.checked_sub(1).unwrap_or(0));
-        while let Some(staged) = iter.next() {
+        for staged in &mut self.staged {
             if !staged.is_unused() {
                 let Some(rc) = staged.new_request(self.max_r2t) else {
                     continue;
                 };
 
-                self.arbiter = current;
                 return Some(rc);
-            } else {
-                current += 1;
             }
         }
         None
@@ -1026,33 +1018,6 @@ impl DataHopper {
             let _ = self.map.remove(&staged.command);
         };
         rc
-    }
-}
-
-struct LoopedIter<'a, T> {
-    v: &'a mut [T],
-    start: usize,
-    index: usize,
-}
-
-impl<'a, T> LoopedIter<'a, T> {
-    fn new(v: &'a mut [T], pos: usize) -> Self {
-        Self {
-            v,
-            start: pos,
-            index: pos,
-        }
-    }
-
-    fn next(&mut self) -> Option<&mut T> {
-        let real_pos = self.index.checked_rem(self.v.len()).unwrap_or(0);
-        // If the mod index == the start point, and the index snd start are not equal
-        if (real_pos == self.start) && (self.index != self.start) {
-            return None;
-        }
-        let rc = self.v.get_mut(real_pos)?;
-        self.index = self.index.wrapping_add(1);
-        Some(rc)
     }
 }
 
@@ -1397,30 +1362,6 @@ mod tests {
             .unwrap();
 
         v[0] = PDUType::R2T as u8;
-    }
-
-    #[test]
-    fn looped_iter() {
-        let mut n: [_; 32] = std::array::from_fn(|n| n);
-
-        for i in 0..32 {
-            let mut t = LoopedIter::new(&mut n, i);
-            let mut bits = 0u32;
-            while let Some(entry) = t.next() {
-                let bit = 1 << *entry;
-                assert_eq!(bits & bit, 0); // bit not set
-                bits |= bit;
-            }
-            assert_eq!(bits, u32::MAX);
-        }
-    }
-
-    #[test]
-    fn looped_iter_size_zero() {
-        let mut n: [u8; 0] = [];
-
-        let mut t = LoopedIter::new(&mut n, 0);
-        t.next().ok_or(()).unwrap_err();
     }
 
     #[tokio::test]
