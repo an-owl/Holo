@@ -12,7 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tracing::{Instrument, debug, error, instrument, span, trace, warn};
 
 pub struct FileIo {
-    file: Arc<tokio::sync::Mutex<tokio::fs::File>>,
+    file: Arc<fast_async_mutex::rwlock_ordered::OrderedRwLock<tokio::fs::File>>,
     path: PathBuf,
 
     lba_index: u8,
@@ -78,7 +78,7 @@ impl FileIo {
         debug!(file = %path.display(), "LBA's {lba_count:#x}");
 
         Ok(Self {
-            file: Arc::new(tokio::sync::Mutex::new(file)),
+            file: Arc::new(fast_async_mutex::rwlock_ordered::OrderedRwLock::new(file)),
             path,
             bs,
             lba_index: format_index,
@@ -128,7 +128,7 @@ impl super::NvmIoNamespace for FileIo {
         &self,
     ) -> impl Future<Output = impl Future<Output = CompletionStatus> + Send + 'static> + Send {
         async move {
-            let mut l = self.file.clone().lock_owned().await;
+            let mut l = self.file.clone().write_owned().await;
             async move {
                 match Self::flush_inner(&mut l).await {
                     Ok(_) => CompletionStatus::success(),
@@ -152,9 +152,10 @@ impl super::NvmIoNamespace for FileIo {
         let lba_len = self.len_lba;
         async move {
             let span = span!(tracing::Level::DEBUG, "`FileIo::read()`",file = %self.path.display(), offset, len, profile = ?profile);
-            let mut l = self.file.clone().lock_owned().await;
+            let locked = self.file.clone().write_owned();
             async move {
                 debug!("Read");
+                let mut l = locked.await;
 
                 // Do data size checks
                 if offset + len as u64 > lba_len {
@@ -232,10 +233,12 @@ impl super::NvmIoNamespace for FileIo {
 
         async move {
             let span = span!(tracing::Level::DEBUG, "`FileIo::write()`",file = %self.path.display(), offset, len, profile = ?profile);
-            let mut l = self.file.clone().lock_owned().await;
+            let locked = self.file.write_owned();
 
             async move {
                 debug!("Write");
+                let mut l = locked.await;
+
                 // Do data size checks
                 let op_len = len as u64 * bs;
                 let data_len: usize = data.iter().map(|b| b.len()).sum();
