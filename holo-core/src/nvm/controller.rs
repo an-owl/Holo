@@ -1,19 +1,18 @@
 use crate::NvmeQualifiedName;
 use crate::fabric::{FabricError, Message, Response};
 use crate::nvm::ControllerAlloc;
+use crate::nvm::command::CommandDataDirection;
 use crate::nvm::command::fabrics::{FabricsCommand, FabricsCommandEngine, FabricsCommandResult};
 use crate::nvm::command::queue::SubmissionQueue;
-use crate::nvm::command::{
-    CommandDataDirection, CommandId, Complete, CompletionQueueEntry, CompletionStatus,
-    FabricsStatus, GeneralStatus, NvmeCommandStatus, NvmeGenericStatus, RetryDelay,
-    SubmissionQueueEntry,
-};
 use crate::nvm::controller::processing::CommandProcessor;
 use crate::nvm::controller::properties::ControllerProperties;
 use crate::nvm::controller::signalling::{ControllerMessage, QueueMessage};
-use crate::sgl::SglDescriptorRaw;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
+use holo_common::command::{
+    CommandId, Complete, CompletionQueueEntry, CompletionStatus, FabricsStatus, GeneralStatus,
+    NvmeCommandStatus, NvmeGenericStatus, RetryDelay, SglDescriptorRaw, SubmissionQueueEntry,
+};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Formatter;
 use std::future::poll_fn;
@@ -1746,7 +1745,7 @@ pub enum Admin {}
 impl Bound for Admin {
     type CommandProcessor = processing::admin::AdminCommandProcessor;
     fn immediate(sqe: &SubmissionQueueEntry) -> bool {
-        sqe.is_immediate()
+        is_immediate(sqe)
     }
 
     fn get_cmd_processor(q: &Arc<QueueWorker<Self>>) -> Self::CommandProcessor {
@@ -1761,7 +1760,7 @@ impl Bound for IoQueue {
     type CommandProcessor = processing::io::IoCommandProcessor;
 
     fn immediate(sqe: &SubmissionQueueEntry) -> bool {
-        sqe.is_fabric_immediate()
+        is_fabric_immediate(sqe)
     }
 
     fn get_cmd_processor(q: &Arc<QueueWorker<Self>>) -> Self::CommandProcessor {
@@ -1818,15 +1817,34 @@ impl PortReceiver {
     }
 }
 
+/// Assumes the SQE was submitted to the admin queue and determines if the command can skip the queue.
+const fn is_immediate(sqe: &SubmissionQueueEntry) -> bool {
+    use crate::nvm::command::admin;
+
+    if is_fabric_immediate(sqe) {
+        return true;
+    }
+
+    let opcode = sqe.header.command_opcode;
+    opcode == admin::AdminCommand::KeepAlive as u8 || opcode == admin::AdminCommand::Abort as u8
+}
+
+pub const fn is_fabric_immediate(sqe: &SubmissionQueueEntry) -> bool {
+    use crate::nvm::command::fabrics;
+    sqe.header.command_opcode == fabrics::FabricHeaderOpcode::Fabrics as u8
+        && (sqe.nsid.0 as u8 == fabrics::FabricOpcode::Disconnect as u8
+            || sqe.nsid.0 as u8 == fabrics::FabricOpcode::PropertyGet as u8
+            || sqe.nsid.0 as u8 == fabrics::FabricOpcode::PropertySet as u8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{MessageOnlyPort, TestPort};
     use super::*;
     use crate::fabric::{Message, PortInformation, Response};
-    use crate::nvm::command::NamespaceId;
     use crate::nvm::{ControllerDynamic, Subsystem};
-    use crate::sgl::SglDescriptorRaw;
     use futures_util::future::BoxFuture;
+    use holo_common::command::{NamespaceId, SglDescriptorRaw};
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::select;

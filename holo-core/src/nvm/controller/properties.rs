@@ -1,7 +1,7 @@
-use crate::nvm::command::NvmeGenericStatus;
 use bitfield::bitfield;
 use bitflags::bitflags;
 use constants::*;
+use holo_common::command::NvmeGenericStatus;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use tracing::{Level, debug};

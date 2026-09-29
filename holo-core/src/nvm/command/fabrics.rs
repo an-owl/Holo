@@ -1,10 +1,15 @@
-use crate::nvm::command::{
-    CommandId, CompletionQueueEntry, CompletionStatus, NoHeadPtr, TransferType,
-};
 use crate::nvm::controller::ControllerId;
 use bitflags::bitflags;
+use holo_common::command::{
+    CommandId, CompletionQueueEntry, CompletionStatus, NoHeadPtr, SubmissionQueueEntry,
+    TransferType,
+};
 use tracing::{debug, error, info, instrument, trace};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes};
+
+const FABRICS_NO_DATA: TransferType = TransferType::Prp;
+
+const FABRICS_YES_DATA: TransferType = TransferType::SglWithMetadata;
 
 #[derive(Debug)]
 pub(crate) struct FabricsCommand {
@@ -17,7 +22,7 @@ pub(crate) struct FabricsCommand {
 
 impl FabricsCommand {
     #[instrument(level = "trace")]
-    pub(crate) fn from_command(cmd: super::SubmissionQueueEntry) -> Option<Self> {
+    pub(crate) fn from_command(cmd: SubmissionQueueEntry) -> Option<Self> {
         if cmd.header.command_opcode != FabricHeaderOpcode::Fabrics as u8 {
             return None;
         }
@@ -30,13 +35,13 @@ impl FabricsCommand {
 
         // This is not used, because the field is kinda useless
         match cmd.header.command_options.transfer_type() {
-            Ok(r @ TransferType::FabricsNoData | r @ TransferType::FabricsYesData) => r,
+            Ok(r @ FABRICS_NO_DATA | r @ FABRICS_YES_DATA) => r,
             Ok(TransferType::Sgl) => {
                 error!(
                     "Reserved transfer type for fabrics command: {:?} - Suppressing",
                     TransferType::Sgl
                 );
-                TransferType::FabricsNoData
+                FABRICS_NO_DATA
             }
             _ => {
                 error!("Reserved transfer type for fabrics command");
@@ -139,7 +144,7 @@ impl FabricsCommandEngine {
                     return FabricsCommandResult::Complete(CompletionQueueEntry::new_no_head(
                         cmd.cid,
                         CompletionStatus::new_simple(
-                            super::FabricsStatus::ConnectInvalidParameters,
+                            holo_common::command::FabricsStatus::ConnectInvalidParameters,
                         ),
                         0,
                     ));
@@ -151,7 +156,7 @@ impl FabricsCommandEngine {
                     return FabricsCommandResult::Complete(CompletionQueueEntry::new_no_head(
                         cmd.cid,
                         CompletionStatus::new_simple(
-                            super::FabricsStatus::ConnectInvalidParameters,
+                            holo_common::command::FabricsStatus::ConnectInvalidParameters,
                         ),
                         0,
                     ));
@@ -169,7 +174,7 @@ impl FabricsCommandEngine {
             }
             _ => FabricsCommandResult::Complete(CompletionQueueEntry::<NoHeadPtr>::new_no_head(
                 cmd.cid,
-                CompletionStatus::new_simple(super::FabricsStatus::ControllerBusy),
+                CompletionStatus::new_simple(holo_common::command::FabricsStatus::ControllerBusy),
                 0,
             )),
         }
@@ -184,7 +189,9 @@ impl FabricsCommandEngine {
             FabricsCommandEngineState::NotConnected => {
                 return FabricsCommandResult::Complete(CompletionQueueEntry::new_no_head(
                     cmd.cid,
-                    CompletionStatus::new_simple(super::NvmeGenericStatus::CommandSequenceError),
+                    CompletionStatus::new_simple(
+                        holo_common::command::NvmeGenericStatus::CommandSequenceError,
+                    ),
                     0u64,
                 ));
             }
@@ -321,7 +328,7 @@ impl ConnectionCompletion {
     }
 }
 
-impl super::CompletionData for ConnectionCompletion {
+impl holo_common::command::CompletionData for ConnectionCompletion {
     fn raw(&self) -> u64 {
         zerocopy::transmute!(*self)
     }
@@ -374,7 +381,7 @@ impl ConnectFail {
     }
 }
 
-impl super::CompletionData for ConnectFail {
+impl holo_common::command::CompletionData for ConnectFail {
     fn raw(&self) -> u64 {
         let Ok(raw) = self.as_bytes().try_into() else {
             unreachable!()

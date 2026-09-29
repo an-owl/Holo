@@ -1,5 +1,5 @@
-use super::*;
 use bitflags::bitflags;
+use holo_common::command::*;
 use std::collections::VecDeque;
 use std::ops::Deref;
 use std::sync::atomic::Ordering;
@@ -182,9 +182,9 @@ mod tests {
         r[2] = 2;
         queue.push(zerocopy::transmute!(r)).unwrap();
 
-        assert_eq!(queue.inspect(0).unwrap().header.command_id.0, 0);
-        assert_eq!(queue.inspect(1).unwrap().header.command_id.0, 1);
-        assert_eq!(queue.inspect(2).unwrap().header.command_id.0, 2);
+        assert_eq!(queue.inspect(0).unwrap().header.command_id.raw(), 0);
+        assert_eq!(queue.inspect(1).unwrap().header.command_id.raw(), 1);
+        assert_eq!(queue.inspect(2).unwrap().header.command_id.raw(), 2);
     }
 
     #[test]
@@ -197,9 +197,9 @@ mod tests {
         r[2] = 2;
         queue.push(zerocopy::transmute!(r)).unwrap();
 
-        assert_eq!(queue.inspect(0).unwrap().header.command_id.0, 0);
-        assert_eq!(queue.inspect(1).unwrap().header.command_id.0, 1);
-        assert_eq!(queue.inspect(2).unwrap().header.command_id.0, 2);
+        assert_eq!(queue.inspect(0).unwrap().header.command_id.raw(), 0);
+        assert_eq!(queue.inspect(1).unwrap().header.command_id.raw(), 1);
+        assert_eq!(queue.inspect(2).unwrap().header.command_id.raw(), 2);
 
         assert_eq!(queue.skip_cmd(), 3);
         assert_eq!(queue.skip_cmd(), 4);

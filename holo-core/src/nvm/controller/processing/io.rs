@@ -1,11 +1,10 @@
-use crate::nvm::command::{
-    CompletionQueueEntry, NoHeadPtr, NvmeGenericStatus, SubmissionQueueEntry,
-};
 use bitfield::{bitfield_bitrange, bitfield_fields};
 use bitflags::bitflags;
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
-use holo_nvme::nvm::command::CompletionStatus;
+use holo_common::command::{
+    CompletionQueueEntry, CompletionStatus, NoHeadPtr, NvmeGenericStatus, SubmissionQueueEntry,
+};
 use std::num::{NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use tracing::{error, info, instrument, trace};
@@ -263,7 +262,7 @@ where
                     trace!("Completing with {} bytes", v.len());
                 }
                 IdentifyPage::IoCommandIdentifyNamespace => {
-                    if args.command_set_id == crate::nvm::command::CommandSet::NvmIo as u8 {
+                    if args.command_set_id == holo_common::command::CommandSet::NvmIo as u8 {
                         v.extend_from_slice(self.cmd_set_id_ns().as_bytes());
                     } else {
                         return (
@@ -885,12 +884,12 @@ mod tests {
     #[test]
     fn get_io_args() {
         let sqe = SubmissionQueueEntry {
-            header: crate::nvm::command::SqeHeader {
+            header: holo_common::command::SqeHeader {
                 command_opcode: 0,
                 command_options: zerocopy::transmute!(0u8),
                 command_id: zerocopy::transmute!(0u16),
             },
-            nsid: crate::nvm::command::NamespaceId(1),
+            nsid: holo_common::command::NamespaceId(1),
             dword_2: [0; _],
             metadata_ptr: 0,
             data_ptr: zerocopy::transmute!([0u8; 16]),
@@ -903,12 +902,12 @@ mod tests {
         assert_eq!(len, 1);
 
         let sqe = SubmissionQueueEntry {
-            header: crate::nvm::command::SqeHeader {
+            header: holo_common::command::SqeHeader {
                 command_opcode: 0,
                 command_options: zerocopy::transmute!(0u8),
                 command_id: zerocopy::transmute!(0u16),
             },
-            nsid: crate::nvm::command::NamespaceId(1),
+            nsid: holo_common::command::NamespaceId(1),
             dword_2: [0; _],
             metadata_ptr: 0,
             data_ptr: zerocopy::transmute!([0u8; 16]),

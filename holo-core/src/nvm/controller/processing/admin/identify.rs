@@ -1,8 +1,8 @@
-use crate::nvm::command::SubmissionQueueEntry;
 use crate::nvm::controller::ControllerId;
 use crate::string::Pstr;
 use bitfield::{bitfield_bitrange, bitfield_fields};
 use bitflags::bitflags;
+use holo_common::command::SubmissionQueueEntry;
 use std::num::*;
 use zerocopy::{Immutable, IntoBytes, TryFromBytes};
 
@@ -848,7 +848,7 @@ pub enum NsDescriptor {
     IeeeExtendedUniqueId(u64) = 1,
     NsGUID(u128) = 2,
     NsUUID(u128) = 3,
-    CommandSetId(crate::nvm::command::CommandSet) = 4,
+    CommandSetId(holo_common::command::CommandSet) = 4,
 }
 
 impl NsDescriptor {
@@ -908,7 +908,7 @@ impl NsDescriptor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nvm::command::CommandSet;
+    use holo_common::command::CommandSet;
 
     #[test]
     fn id_ctl_size() {

@@ -1,9 +1,9 @@
-use crate::nvm::command::{CommandSet, CompletionStatus, NvmeGenericStatus, RetryDelay};
 use crate::nvm::controller::processing::admin::identify::NsDescriptor;
 use crate::nvm::controller::processing::io::{
     IoCmdIdentifyNsDataStruct, IoImpacted, NsFeatures, NvmIdentifyNs, NvmIoArgs,
 };
 use anyhow::bail;
+use holo_common::command::{CommandSet, CompletionStatus, NvmeGenericStatus, RetryDelay};
 use std::io::{ErrorKind, SeekFrom};
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -324,8 +324,8 @@ impl super::NvmIoNamespace for FileIo {
 mod tests {
     use super::super::NvmIoNamespace;
     use super::FileIo;
-    use crate::nvm::command::{CompletionStatus, NvmeGenericStatus};
     use crate::nvm::controller::processing::io::NvmIoArgs;
+    use holo_common::command::{CompletionStatus, NvmeGenericStatus};
     use std::io::{Read, Seek};
 
     fn cfg_string(path: impl AsRef<std::path::Path>) -> String {

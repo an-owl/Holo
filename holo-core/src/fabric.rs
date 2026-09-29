@@ -32,8 +32,11 @@ pub trait Port: Send + Sync {
     /// - The given [crate::sgl::SglDescriptorRaw] has unsupported tags.
     /// - The given [crate::sgl::SglDescriptorRaw] indicated a zero length.
     /// - There is already outstanding data for the requested command.
-    fn receive_data(&self, command: u16, count: crate::sgl::SglDescriptorRaw)
-    -> anyhow::Result<()>;
+    fn receive_data(
+        &self,
+        command: u16,
+        count: holo_common::command::SglDescriptorRaw,
+    ) -> anyhow::Result<()>;
 
     /// Disconnect the port.
     ///

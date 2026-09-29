@@ -1,5 +1,5 @@
-use crate::nvm::command::{CompletionStatus, NvmeGenericStatus, SubmissionQueueEntry};
 use bitflags::bitflags;
+use holo_common::command::{CompletionStatus, NvmeGenericStatus, SubmissionQueueEntry};
 use tracing::{error, warn};
 use zerocopy::{Immutable, IntoBytes, TryFromBytes, Unaligned};
 

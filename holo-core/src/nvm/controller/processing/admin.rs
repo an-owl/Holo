@@ -1,9 +1,9 @@
-use crate::nvm::command::{
+use crate::nvm::controller::processing::CommandProcessor;
+use futures_util::FutureExt;
+use holo_common::command::{
     CompletionQueueEntry, CompletionStatus, NamespaceId, NoHeadPtr, NvmeCommandStatus,
     NvmeGenericStatus, SubmissionQueueEntry,
 };
-use crate::nvm::controller::processing::CommandProcessor;
-use futures_util::FutureExt;
 use std::sync::Arc;
 use tracing::{debug, error, info, instrument, trace, warn};
 use zerocopy::{IntoBytes, try_transmute};
@@ -104,7 +104,7 @@ impl AdminCommandProcessor {
                 }
             }
             IdentifyPage::IoCommandIdentifyController => {
-                let Ok(command_set): Result<crate::nvm::command::CommandSet, _> =
+                let Ok(command_set): Result<holo_common::command::CommandSet, _> =
                     try_transmute!(args.command_set_id)
                 else {
                     return (
@@ -113,7 +113,7 @@ impl AdminCommandProcessor {
                     );
                 };
                 match command_set {
-                    crate::nvm::command::CommandSet::NvmIo => {
+                    holo_common::command::CommandSet::NvmIo => {
                         let mut rv = Vec::from(super::io::IoIdentifyController::new().as_bytes());
                         rv.resize(4096, 0);
                         (CompletionStatus::success(), vec![rv.into_boxed_slice()])
@@ -433,15 +433,14 @@ impl CommandProcessor for AdminCommandProcessor {
 mod tests {
     use crate::nvm::Subsystem;
     use crate::nvm::command::admin::AdminCommand;
-    use crate::nvm::command::{
-        CommandId, CommandOptions, CompletionQueueEntry, CompletionStatus, NamespaceId, NoHeadPtr,
-        SqeHeader, SubmissionQueueEntry,
-    };
     use crate::nvm::controller::processing::CommandProcessor;
     use crate::nvm::controller::processing::admin::AdminCommandProcessor;
     use crate::nvm::controller::{Admin, Controller, QueueWorker};
     use crate::nvm::tests::MessageOnlyPort;
-    use crate::sgl::SglDescriptorRaw;
+    use holo_common::command::{
+        CommandId, CommandOptions, CompletionQueueEntry, CompletionStatus, NamespaceId, NoHeadPtr,
+        SglDescriptorRaw, SqeHeader, SubmissionQueueEntry,
+    };
     use std::sync::{Arc, atomic};
     use zerocopy::{IntoBytes, TryFromBytes};
 

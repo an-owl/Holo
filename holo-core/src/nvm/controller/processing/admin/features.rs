@@ -1,8 +1,8 @@
-use crate::nvm::command::{
-    CompletionStatus, NvmeCommandStatus, NvmeGenericStatus, SubmissionQueueEntry,
-};
 use bitfield::bitfield;
 use bitflags::{Flags, bitflags};
+use holo_common::command::{
+    CompletionStatus, NvmeCommandStatus, NvmeGenericStatus, SubmissionQueueEntry,
+};
 use std::num::NonZeroU32;
 use std::sync::atomic::Ordering;
 use tracing::{debug, error, instrument, warn};

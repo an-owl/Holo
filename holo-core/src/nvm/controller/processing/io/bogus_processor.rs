@@ -1,7 +1,7 @@
-use crate::nvm::command::{CommandSet, CompletionStatus};
 use crate::nvm::controller::processing::admin::identify::NsDescriptor;
 use crate::nvm::controller::processing::io::{IoCmdIdentifyNsDataStruct, NvmIdentifyNs, NvmIoArgs};
 use anyhow::bail;
+use holo_common::command::{CommandSet, CompletionStatus};
 use serde::Deserialize;
 use tracing::{info, instrument};
 

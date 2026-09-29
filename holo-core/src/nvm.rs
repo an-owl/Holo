@@ -1,8 +1,8 @@
 use crate::fabric::{FabricManagement, Port, locate_fabrics_config};
-use crate::nvm::command::NamespaceId;
 use crate::nvm::controller::processing::io::NvmIoNamespace;
 use crate::nvm::controller::{ConnectedQueue, Controller, ControllerId, processing};
 use anyhow::bail;
+use holo_common::command::{FabricsStatus, GeneralStatus, NamespaceId, NvmeGenericStatus};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tracing::{debug, error, info, instrument, trace, warn};
@@ -131,15 +131,12 @@ impl Subsystem {
 }
 
 trait ControllerAlloc {
-    async fn get_controller_id(
-        &self,
-        cid: ControllerId,
-    ) -> Result<Arc<Controller>, command::GeneralStatus>;
+    async fn get_controller_id(&self, cid: ControllerId) -> Result<Arc<Controller>, GeneralStatus>;
 
     /// Allocates a new controller for a connect command with [ControllerId::DYN_ALLOC_CTL]
     ///
     /// Returns [command::FabricsStatus::ControllerBusy] when no controllers are available.
-    async fn allocate_controller(&self) -> Result<Arc<Controller>, command::GeneralStatus>;
+    async fn allocate_controller(&self) -> Result<Arc<Controller>, GeneralStatus>;
 }
 
 pub struct ControllerDynamic {
@@ -166,14 +163,11 @@ impl ControllerDynamic {
 
 impl ControllerAlloc for ControllerDynamic {
     #[instrument(skip(self))]
-    async fn get_controller_id(
-        &self,
-        cid: ControllerId,
-    ) -> Result<Arc<Controller>, command::GeneralStatus> {
+    async fn get_controller_id(&self, cid: ControllerId) -> Result<Arc<Controller>, GeneralStatus> {
         match cid {
             ControllerId::STATIC_AUTO_CTL | ControllerId(0xfff0..=0xffff) => {
                 error!("Invalid controller ID");
-                Err(command::NvmeGenericStatus::InvalidFieldInCommand.into())
+                Err(NvmeGenericStatus::InvalidFieldInCommand.into())
             }
 
             id => {
@@ -181,13 +175,13 @@ impl ControllerAlloc for ControllerDynamic {
                 let l = self.allocated.read().await;
                 l.get(&id)
                     .cloned()
-                    .ok_or(command::NvmeGenericStatus::InvalidFieldInCommand.into())
+                    .ok_or(NvmeGenericStatus::InvalidFieldInCommand.into())
             }
         }
     }
 
     #[instrument(skip_all)]
-    async fn allocate_controller(&self) -> Result<Arc<Controller>, command::GeneralStatus> {
+    async fn allocate_controller(&self) -> Result<Arc<Controller>, GeneralStatus> {
         let l = self.allocated.read().await;
 
         let mut tgt_id = None;
@@ -208,9 +202,7 @@ impl ControllerAlloc for ControllerDynamic {
 
         drop(l);
         let tgt_id = tgt_id
-            .ok_or(command::GeneralStatus::Fabrics(
-                command::FabricsStatus::ControllerBusy,
-            ))
+            .ok_or(GeneralStatus::Fabrics(FabricsStatus::ControllerBusy))
             .inspect_err(|_| error!("Failed to allocate controller"))?;
 
         debug!("Allocating controller {:?}", tgt_id);
@@ -290,13 +282,12 @@ impl NamespaceContainer {
 mod tests {
     use super::*;
     use crate::fabric::{Message, PortInformation, Response};
-    use crate::nvm::command::{
-        CompletionQueueEntry, CompletionStatus, NoHeadPtr, SubmissionQueueEntry,
-    };
     use crate::nvm::controller::processing::admin::IdentifyArgs;
-    use crate::sgl::SglDescriptorRaw;
     use futures_util::FutureExt;
     use futures_util::future::BoxFuture;
+    use holo_common::command::{
+        CompletionQueueEntry, CompletionStatus, NoHeadPtr, SglDescriptorRaw, SubmissionQueueEntry,
+    };
 
     pub struct TestPort;
 

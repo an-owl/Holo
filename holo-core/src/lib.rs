@@ -7,7 +7,6 @@ extern crate self as holo_nvme;
 
 pub mod fabric;
 pub mod nvm;
-pub mod sgl;
 pub mod string;
 
 /// This contains an NVMe Qualified Name.

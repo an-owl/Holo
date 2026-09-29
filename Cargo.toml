@@ -1,6 +1,6 @@
 [workspace]
-members = ["holo-core", "holo-macros"]
-default-members = ["holo-core"]
+members = ["holo-common", "holo-core", "holo-macros"]
+default-members = ["holo-core", "holo-common"]
 
 [workspace.package]
 version = "0.1.0"
@@ -21,6 +21,7 @@ bitfield = "0.19.4"
 crc-fast = "1.10"
 fast-async-mutex = "0.6.7"
 futures-util = "0.3.32"
+holo-common = { path = "holo-common" }
 holo-core = { path = "holo-core" }
 holo-macros = { path = "holo-macros" }
 rand = "0.10.1"

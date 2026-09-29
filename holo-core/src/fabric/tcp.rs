@@ -641,7 +641,11 @@ impl Port for TcpPort {
         .boxed()
     }
 
-    fn receive_data(&self, command: u16, sgl: crate::sgl::SglDescriptorRaw) -> anyhow::Result<()> {
+    fn receive_data(
+        &self,
+        command: u16,
+        sgl: holo_common::command::SglDescriptorRaw,
+    ) -> anyhow::Result<()> {
         const NON_CAPSULE_DATA: u8 = 0xa;
         const IN_CAPSULE_DATA: u8 = 0x1;
 
@@ -1352,7 +1356,11 @@ mod tests {
     #[tokio::test]
     async fn request_data() {
         let (port, mut host) = get_test_ports().await;
-        let sgl = crate::sgl::SglDescriptorRaw::new(0, 16, crate::sgl::DescriptorTag::new(5, 0xa));
+        let sgl = holo_common::command::SglDescriptorRaw::new(
+            0,
+            16,
+            holo_common::command::DescriptorTag::new(5, 0xa),
+        );
         port.receive_data(8, sgl).unwrap();
 
         let mut v = vec![0u8; 128];
@@ -1480,10 +1488,10 @@ mod tests {
         let ctl_task = tokio::spawn(async move {
             port.receive_data(
                 1,
-                crate::sgl::SglDescriptorRaw::new(
+                holo_common::command::SglDescriptorRaw::new(
                     0,
                     REQ_BYTES as u32,
-                    crate::sgl::DescriptorTag::new(5, 0xa),
+                    holo_common::command::DescriptorTag::new(5, 0xa),
                 ),
             )
             .unwrap();
@@ -1536,10 +1544,10 @@ mod tests {
         let ctl_task = tokio::spawn(async move {
             port.receive_data(
                 1,
-                crate::sgl::SglDescriptorRaw::new(
+                holo_common::command::SglDescriptorRaw::new(
                     0,
                     REQ_BYTES as u32,
-                    crate::sgl::DescriptorTag::new(5, 0xa),
+                    holo_common::command::DescriptorTag::new(5, 0xa),
                 ),
             )
             .unwrap();
@@ -1593,10 +1601,10 @@ mod tests {
             for _ in 0..TRIES {
                 port.receive_data(
                     1,
-                    crate::sgl::SglDescriptorRaw::new(
+                    holo_common::command::SglDescriptorRaw::new(
                         0,
                         REQ_BYTES as u32,
-                        crate::sgl::DescriptorTag::new(5, 0xa),
+                        holo_common::command::DescriptorTag::new(5, 0xa),
                     ),
                 )
                 .unwrap();
@@ -1654,10 +1662,10 @@ mod tests {
         let ctl_task = tokio::spawn(async move {
             port.receive_data(
                 1,
-                crate::sgl::SglDescriptorRaw::new(
+                holo_common::command::SglDescriptorRaw::new(
                     0,
                     REQ_BYTES as u32,
-                    crate::sgl::DescriptorTag::new(5, 0xa),
+                    holo_common::command::DescriptorTag::new(5, 0xa),
                 ),
             )
             .unwrap();
@@ -1712,10 +1720,10 @@ mod tests {
         let ctl_task = tokio::spawn(async move {
             port.receive_data(
                 1,
-                crate::sgl::SglDescriptorRaw::new(
+                holo_common::command::SglDescriptorRaw::new(
                     0,
                     REQ_BYTES as u32,
-                    crate::sgl::DescriptorTag::new(5, 0xa),
+                    holo_common::command::DescriptorTag::new(5, 0xa),
                 ),
             )
             .unwrap();
@@ -1764,10 +1772,10 @@ mod tests {
             for i in OP_RANGE {
                 port.receive_data(
                     i,
-                    crate::sgl::SglDescriptorRaw::new(
+                    holo_common::command::SglDescriptorRaw::new(
                         0,
                         REQ_BYTES as u32,
-                        crate::sgl::DescriptorTag::new(5, 0xa),
+                        holo_common::command::DescriptorTag::new(5, 0xa),
                     ),
                 )
                 .unwrap();

@@ -13,6 +13,7 @@ bitfield = { workspace = true }
 crc-fast = { workspace = true }
 fast-async-mutex = { workspace = true }
 futures-util = { workspace = true }
+holo-common = { workspace = true }
 holo-macros = { workspace = true }
 serde = { workspace = true }
 tinyvec = { workspace = true }

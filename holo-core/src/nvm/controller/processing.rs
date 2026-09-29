@@ -1,4 +1,4 @@
-use crate::nvm::command::{CompletionQueueEntry, NoHeadPtr, SubmissionQueueEntry};
+use holo_common::command::{CompletionQueueEntry, NoHeadPtr, SubmissionQueueEntry};
 
 pub(crate) mod admin;
 pub(crate) mod io;
