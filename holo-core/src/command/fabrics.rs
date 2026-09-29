@@ -1,4 +1,4 @@
-use crate::nvm::controller::ControllerId;
+use crate::controller::ControllerId;
 use bitflags::bitflags;
 use holo_common::command::{
     CommandId, CompletionQueueEntry, CompletionStatus, NoHeadPtr, SubmissionQueueEntry,

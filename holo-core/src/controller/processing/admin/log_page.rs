@@ -177,7 +177,7 @@ pub(super) fn get_supported_commands(
     }
     // fixme: Clamp this?, Host can request waay too many bytes to fill up memory;
     let mut output = Vec::with_capacity(log_page_args.len_bytes().max(4096));
-    let admin = crate::nvm::command::admin::ADMIN_COMMAND_MANIFEST.as_bytes();
+    let admin = crate::command::admin::ADMIN_COMMAND_MANIFEST.as_bytes();
 
     let start_offset = offset as usize;
     let end_offset = start_offset + log_page_args.len_bytes();
@@ -376,11 +376,11 @@ mod tests {
         let t = get_supported_commands(args).unwrap();
         t.iter().find(|&&n| n != 0).unwrap();
         assert_eq!(
-            crate::nvm::command::admin::ADMIN_COMMAND_MANIFEST.as_bytes(),
+            crate::command::admin::ADMIN_COMMAND_MANIFEST.as_bytes(),
             &t[..COMMAND_SET_LEN]
         );
         assert_eq!(
-            crate::nvm::command::admin::ADMIN_COMMAND_MANIFEST.as_bytes(),
+            crate::command::admin::ADMIN_COMMAND_MANIFEST.as_bytes(),
             &t[..COMMAND_SET_LEN]
         )
     }
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(t.len(), 0x4000);
         assert_eq!(
             &t[0..COMMAND_SET_LEN - 4],
-            &crate::nvm::command::admin::ADMIN_COMMAND_MANIFEST.as_bytes()[4..]
+            &crate::command::admin::ADMIN_COMMAND_MANIFEST.as_bytes()[4..]
         );
         assert!(
             t[(COMMAND_SET_LEN - 4)..]

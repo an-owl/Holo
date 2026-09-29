@@ -34,7 +34,7 @@ const NVM_IO_VERSION: u32 = 0x00010200;
 mod bogus_processor;
 mod file_io;
 pub use super::admin::IdentifyArgs;
-use crate::nvm::controller::processing::admin::identify::IdentifyPage;
+use crate::controller::processing::admin::identify::IdentifyPage;
 pub use bogus_processor::BogusProcessor;
 pub use file_io::FileIo;
 

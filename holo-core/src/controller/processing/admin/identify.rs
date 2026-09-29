@@ -1,4 +1,4 @@
-use crate::nvm::controller::ControllerId;
+use crate::controller::ControllerId;
 use bitfield::{bitfield_bitrange, bitfield_fields};
 use bitflags::bitflags;
 use holo_common::command::SubmissionQueueEntry;

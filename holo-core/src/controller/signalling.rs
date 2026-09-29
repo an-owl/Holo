@@ -191,7 +191,7 @@ impl<'a> futures_util::stream::Stream for SignalManager<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nvm::controller::QueueState;
+    use crate::controller::QueueState;
     use futures_util::StreamExt;
     use std::time::Duration;
 

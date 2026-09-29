@@ -1,5 +1,5 @@
-use crate::nvm::controller::processing::admin::identify::NsDescriptor;
-use crate::nvm::controller::processing::io::{IoCmdIdentifyNsDataStruct, NvmIdentifyNs, NvmIoArgs};
+use crate::controller::processing::admin::identify::NsDescriptor;
+use crate::controller::processing::io::{IoCmdIdentifyNsDataStruct, NvmIdentifyNs, NvmIoArgs};
 use anyhow::bail;
 use holo_common::command::{CommandSet, CompletionStatus};
 use serde::Deserialize;

@@ -1,5 +1,5 @@
-use crate::nvm::controller::processing::admin::identify::NsDescriptor;
-use crate::nvm::controller::processing::io::{
+use crate::controller::processing::admin::identify::NsDescriptor;
+use crate::controller::processing::io::{
     IoCmdIdentifyNsDataStruct, IoImpacted, NsFeatures, NvmIdentifyNs, NvmIoArgs,
 };
 use anyhow::bail;
@@ -324,7 +324,7 @@ impl super::NvmIoNamespace for FileIo {
 mod tests {
     use super::super::NvmIoNamespace;
     use super::FileIo;
-    use crate::nvm::controller::processing::io::NvmIoArgs;
+    use crate::controller::processing::io::NvmIoArgs;
     use holo_common::command::{CompletionStatus, NvmeGenericStatus};
     use std::io::{Read, Seek};
 

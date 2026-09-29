@@ -108,7 +108,7 @@ impl ToTokens for CommandSetParser {
         self.en.to_tokens(tokens);
 
         let empty_manafest_body =
-            quote! {[::holo_nvme::nvm::command::CommandsAndEffectsField::empty();256]};
+            quote! {[::holo_nvme::command::CommandsAndEffectsField::empty();256]};
         let manifest_item = self.cmd_struct_ident.as_ref().unwrap();
 
         let (opcode, properties): (Vec<_>, Vec<_>) = self.attrs.clone().into_iter().unzip();
@@ -117,10 +117,10 @@ impl ToTokens for CommandSetParser {
         let properties = properties.iter();
 
         tokens.append_all(quote! {
-            #manifest_item: [::holo_nvme::nvm::command::CommandsAndEffectsField;256] = {
+            #manifest_item: [::holo_nvme::command::CommandsAndEffectsField;256] = {
                 let mut held = #empty_manafest_body;
 
-                #(held[#opcode] = ::holo_nvme::nvm::command::CommandsAndEffectsField::new(#properties);)*
+                #(held[#opcode] = ::holo_nvme::command::CommandsAndEffectsField::new(#properties);)*
 
                 held
             };
@@ -145,10 +145,8 @@ impl CmdAttrs {
     fn no_args() -> Self {
         Self {
             bits: vec![
-                syn::parse2(
-                    quote! { ::holo_nvme::nvm::command::CommandsAndEffectsBits::SUPPORTED },
-                )
-                .unwrap(),
+                syn::parse2(quote! { ::holo_nvme::command::CommandsAndEffectsBits::SUPPORTED })
+                    .unwrap(),
             ],
             cmd_restrictions: None,
             relaxed_restrictions: None,
@@ -161,7 +159,7 @@ impl Parse for CmdAttrs {
         let mut bits = Vec::new();
 
         bits.push(
-            syn::parse2(quote! { ::holo_nvme::nvm::command::CommandsAndEffectsBits::SUPPORTED })
+            syn::parse2(quote! { ::holo_nvme::command::CommandsAndEffectsBits::SUPPORTED })
                 .unwrap(),
         );
 
@@ -214,14 +212,14 @@ impl ToTokens for CmdAttrs {
             .cmd_restrictions
             .clone()
             .map(|e| e.to_token_stream())
-            .unwrap_or(quote! {::holo_nvme::nvm::controller::processing::admin::log_page::CommandSubmissionAndExecution::NoRestriction});
+            .unwrap_or(quote! {::holo_nvme::controller::processing::admin::log_page::CommandSubmissionAndExecution::NoRestriction});
 
         let relaxed = self.relaxed_restrictions.clone()
             .map(|e| e.to_token_stream())
-            .unwrap_or(quote! {::holo_nvme::nvm::controller::processing::admin::log_page::CommandSubmissionAndExecutionRelaxations::NoRecommendation});
+            .unwrap_or(quote! {::holo_nvme::controller::processing::admin::log_page::CommandSubmissionAndExecutionRelaxations::NoRecommendation});
 
         tokens.append_all(quote! {
-            ::holo_nvme::nvm::controller::processing::admin::log_page::CommandsAndEffectsBits::from_bits_truncate(#bits),#restrictions,#relaxed
+            ::holo_nvme::controller::processing::admin::log_page::CommandsAndEffectsBits::from_bits_truncate(#bits),#restrictions,#relaxed
         })
     }
 }

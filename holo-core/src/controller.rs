@@ -1,10 +1,10 @@
-use crate::nvm::ControllerAlloc;
-use crate::nvm::command::CommandDataDirection;
-use crate::nvm::command::fabrics::{FabricsCommand, FabricsCommandEngine, FabricsCommandResult};
-use crate::nvm::command::queue::SubmissionQueue;
-use crate::nvm::controller::processing::CommandProcessor;
-use crate::nvm::controller::properties::ControllerProperties;
-use crate::nvm::controller::signalling::{ControllerMessage, QueueMessage};
+use crate::ControllerAlloc;
+use crate::command::CommandDataDirection;
+use crate::command::fabrics::{FabricsCommand, FabricsCommandEngine, FabricsCommandResult};
+use crate::command::queue::SubmissionQueue;
+use crate::controller::processing::CommandProcessor;
+use crate::controller::properties::ControllerProperties;
+use crate::controller::signalling::{ControllerMessage, QueueMessage};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
 use holo_common::command::{
@@ -648,10 +648,8 @@ impl QueueWorker<Unbound> {
                                     ),
                                     ptr,
                                     ConnectFail::new(
-                                        offset_of!(
-                                            crate::nvm::command::fabrics::ConnectData,
-                                            subsys_nqn
-                                        ) as u16,
+                                        offset_of!(crate::command::fabrics::ConnectData, subsys_nqn)
+                                            as u16,
                                         ConnectErrorLocation::Data
                                     )
                                 )),
@@ -674,10 +672,8 @@ impl QueueWorker<Unbound> {
                                     ),
                                     ptr,
                                     ConnectFail::new(
-                                        offset_of!(
-                                            crate::nvm::command::fabrics::ConnectData,
-                                            host_nqn
-                                        ) as u16,
+                                        offset_of!(crate::command::fabrics::ConnectData, host_nqn)
+                                            as u16,
                                         ConnectErrorLocation::Data
                                     )
                                 )),
@@ -880,7 +876,7 @@ impl QueueWorker<Unbound> {
                                         ptr,
                                         ConnectFail::new(
                                             (offset_of!(
-                                                crate::nvm::command::fabrics::ConnectCommandArgs,
+                                                crate::command::fabrics::ConnectCommandArgs,
                                                 queue_id
                                             ) + 40)
                                                 as u16,
@@ -1819,7 +1815,7 @@ impl PortReceiver {
 
 /// Assumes the SQE was submitted to the admin queue and determines if the command can skip the queue.
 const fn is_immediate(sqe: &SubmissionQueueEntry) -> bool {
-    use crate::nvm::command::admin;
+    use crate::command::admin;
 
     if is_fabric_immediate(sqe) {
         return true;
@@ -1830,7 +1826,7 @@ const fn is_immediate(sqe: &SubmissionQueueEntry) -> bool {
 }
 
 pub const fn is_fabric_immediate(sqe: &SubmissionQueueEntry) -> bool {
-    use crate::nvm::command::fabrics;
+    use crate::command::fabrics;
     sqe.header.command_opcode == fabrics::FabricHeaderOpcode::Fabrics as u8
         && (sqe.nsid.0 as u8 == fabrics::FabricOpcode::Disconnect as u8
             || sqe.nsid.0 as u8 == fabrics::FabricOpcode::PropertyGet as u8
@@ -1841,7 +1837,7 @@ pub const fn is_fabric_immediate(sqe: &SubmissionQueueEntry) -> bool {
 mod tests {
     use super::super::tests::{MessageOnlyPort, TestPort};
     use super::*;
-    use crate::nvm::{ControllerDynamic, Subsystem};
+    use crate::{ControllerDynamic, Subsystem};
     use futures_util::future::BoxFuture;
     use holo_common::command::{NamespaceId, SglDescriptorRaw};
     use holo_fabric::{Message, PortInformation, Response};
@@ -1943,10 +1939,8 @@ mod tests {
         let q = QueueWorker::new(Box::new(port), sys.clone());
 
         host.send(Message::Capsule {
-            command: *include_bytes!("../../../tests/packets/connect-args"),
-            command_data: Box::new(*include_bytes!(
-                "../../../tests/packets/connect-data-ctl-ffff"
-            )),
+            command: *include_bytes!("../../tests/packets/connect-args"),
+            command_data: Box::new(*include_bytes!("../../tests/packets/connect-data-ctl-ffff")),
         })
         .await;
 
@@ -1965,7 +1959,7 @@ mod tests {
         );
 
         host.send(Message::Capsule {
-            command: *include_bytes!("../../../tests/packets/get-property-cap"),
+            command: *include_bytes!("../../tests/packets/get-property-cap"),
             command_data: Box::from([]),
         })
         .await;
@@ -1992,10 +1986,8 @@ mod tests {
         let (port, mut host) = MessageOnlyPort::new();
 
         host.send(Message::Capsule {
-            command: *include_bytes!("../../../tests/packets/connect-args"),
-            command_data: Box::from(*include_bytes!(
-                "../../../tests/packets/connect-data-ctl-ffff"
-            )),
+            command: *include_bytes!("../../tests/packets/connect-args"),
+            command_data: Box::from(*include_bytes!("../../tests/packets/connect-data-ctl-ffff")),
         })
         .await;
 
@@ -2016,12 +2008,12 @@ mod tests {
         let task = tokio::spawn(q.run());
 
         host.send(Message::Capsule {
-            command: *include_bytes!("../../../tests/packets/get-property-cap"),
+            command: *include_bytes!("../../tests/packets/get-property-cap"),
             command_data: Box::from([]),
         })
         .await;
         host.send(Message::Capsule {
-            command: *include_bytes!("../../../tests/packets/get-property-cap"),
+            command: *include_bytes!("../../tests/packets/get-property-cap"),
             command_data: Box::from([]),
         })
         .await;
@@ -2053,10 +2045,8 @@ mod tests {
         let (port, mut host) = MessageOnlyPort::new();
 
         host.send(Message::Capsule {
-            command: *include_bytes!("../../../tests/packets/connect-args"),
-            command_data: Box::from(*include_bytes!(
-                "../../../tests/packets/connect-data-ctl-ffff"
-            )),
+            command: *include_bytes!("../../tests/packets/connect-args"),
+            command_data: Box::from(*include_bytes!("../../tests/packets/connect-data-ctl-ffff")),
         })
         .await;
 
@@ -2077,7 +2067,7 @@ mod tests {
         );
 
         host.send(Message::Capsule {
-            command: *include_bytes!("../../../tests/packets/property-set-cc-en"),
+            command: *include_bytes!("../../tests/packets/property-set-cc-en"),
             command_data: Box::from([]),
         })
         .await;
@@ -2091,7 +2081,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
 
         host.send(Message::Capsule {
-            command: *include_bytes!("../../../tests/packets/get-property-csts"),
+            command: *include_bytes!("../../tests/packets/get-property-csts"),
             command_data: Box::from([]),
         })
         .await;
@@ -2118,7 +2108,7 @@ mod tests {
         tokio::spawn(queue.run());
 
         host.send(Message::Capsule {
-            command: *include_bytes!("../../../tests/packets/identify-ctl"),
+            command: *include_bytes!("../../tests/packets/identify-ctl"),
             command_data: Box::from([]),
         })
         .await;
@@ -2289,7 +2279,7 @@ indicated_len = 1
         for i in 0..0x1000 {
             info!("Iteration: {i}");
             host.send(Message::Capsule {
-                command: *include_bytes!("../../../tests/packets/command_read_lba_zero"),
+                command: *include_bytes!("../../tests/packets/command_read_lba_zero"),
                 command_data: Box::new([]),
             })
             .await;

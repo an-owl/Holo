@@ -1,4 +1,4 @@
-use crate::nvm::controller::processing::CommandProcessor;
+use crate::controller::processing::CommandProcessor;
 use futures_util::FutureExt;
 use holo_common::command::{
     CompletionQueueEntry, CompletionStatus, NamespaceId, NoHeadPtr, NvmeCommandStatus,
@@ -12,9 +12,9 @@ pub mod features;
 pub mod identify;
 pub mod log_page;
 
-use crate::nvm::controller::processing::admin::features::FeatureId;
-use crate::nvm::controller::processing::admin::log_page::{LogPageArgs, LogPageId, LogPageOffset};
-use crate::nvm::controller::{Admin, Controller};
+use crate::controller::processing::admin::features::FeatureId;
+use crate::controller::processing::admin::log_page::{LogPageArgs, LogPageId, LogPageOffset};
+use crate::controller::{Admin, Controller};
 use holo_common::string::Pstr;
 pub use identify::IdentifyArgs;
 use identify::*;
@@ -170,7 +170,7 @@ impl AdminCommandProcessor {
     ) -> (CompletionStatus, u64, Vec<Box<[u8]>>) {
         info!("Executing command id {}", sqe.header.command_id);
 
-        let Ok(opcode): Result<crate::nvm::command::admin::AdminCommand, _> =
+        let Ok(opcode): Result<crate::command::admin::AdminCommand, _> =
             try_transmute!(sqe.header.command_opcode)
         else {
             return (
@@ -184,29 +184,27 @@ impl AdminCommandProcessor {
         debug!("{:?}", sqe);
         match opcode {
             // Required
-            crate::nvm::command::admin::AdminCommand::Identify => {
-                match IdentifyArgs::from_sqe(&sqe) {
-                    Ok(args) => {
-                        let Some(id_cx) = self.0.controller.upgrade() else {
-                            panic!()
-                        };
+            crate::command::admin::AdminCommand::Identify => match IdentifyArgs::from_sqe(&sqe) {
+                Ok(args) => {
+                    let Some(id_cx) = self.0.controller.upgrade() else {
+                        panic!()
+                    };
 
-                        let (c, d) = self.identify(args, id_cx, sqe.nsid).await;
-                        (c, 0, d)
-                    }
-                    Err(err) => {
-                        error!("Invalid field for identify args: offset={:#x}", err);
-                        (
-                            CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
-                            0,
-                            Vec::new(),
-                        )
-                    }
+                    let (c, d) = self.identify(args, id_cx, sqe.nsid).await;
+                    (c, 0, d)
                 }
-            }
+                Err(err) => {
+                    error!("Invalid field for identify args: offset={:#x}", err);
+                    (
+                        CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                        0,
+                        Vec::new(),
+                    )
+                }
+            },
 
-            crate::nvm::command::admin::AdminCommand::Abort => todo!(),
-            crate::nvm::command::admin::AdminCommand::GetLogPage => match LogPageArgs::new(&sqe) {
+            crate::command::admin::AdminCommand::Abort => todo!(),
+            crate::command::admin::AdminCommand::GetLogPage => match LogPageArgs::new(&sqe) {
                 Ok(args) => {
                     let (cs, data) = self.get_log_page(args);
                     (cs, 0, vec![data])
@@ -217,7 +215,7 @@ impl AdminCommandProcessor {
                     Vec::new(),
                 ),
             },
-            crate::nvm::command::admin::AdminCommand::SetFeatures => {
+            crate::command::admin::AdminCommand::SetFeatures => {
                 match FeatureId::try_from_cqe(&sqe) {
                     Some((feature, save)) => {
                         let (c, n) = features::set_features(self, &sqe, feature, save, data).await;
@@ -230,59 +228,59 @@ impl AdminCommandProcessor {
                     ),
                 }
             }
-            crate::nvm::command::admin::AdminCommand::GetFeatures => todo!(),
-            crate::nvm::command::admin::AdminCommand::AsyncEventReq => todo!(),
+            crate::command::admin::AdminCommand::GetFeatures => todo!(),
+            crate::command::admin::AdminCommand::AsyncEventReq => todo!(),
 
             // Required because the KA timer is required
-            crate::nvm::command::admin::AdminCommand::KeepAlive => todo!(),
+            crate::command::admin::AdminCommand::KeepAlive => todo!(),
 
             // Memory only
-            crate::nvm::command::admin::AdminCommand::DeleteIoSubmissionQueue => todo!(),
-            crate::nvm::command::admin::AdminCommand::CreateIoSubmissionQueue => todo!(),
-            crate::nvm::command::admin::AdminCommand::DeleteIoCompletionQueue => todo!(),
-            crate::nvm::command::admin::AdminCommand::CreateIoCompletionQueue => todo!(),
+            crate::command::admin::AdminCommand::DeleteIoSubmissionQueue => todo!(),
+            crate::command::admin::AdminCommand::CreateIoSubmissionQueue => todo!(),
+            crate::command::admin::AdminCommand::DeleteIoCompletionQueue => todo!(),
+            crate::command::admin::AdminCommand::CreateIoCompletionQueue => todo!(),
 
             // Optional/Prohibited
             // todo: sort these
-            crate::nvm::command::admin::AdminCommand::NamespaceManagement => todo!(),
-            crate::nvm::command::admin::AdminCommand::FirmwareCommit => todo!(),
-            crate::nvm::command::admin::AdminCommand::FirmwareImageDownload => todo!(),
-            crate::nvm::command::admin::AdminCommand::DeviceSelfTest => todo!(),
-            crate::nvm::command::admin::AdminCommand::NamespaceAttachment => todo!(),
-            crate::nvm::command::admin::AdminCommand::DirectiveSend => todo!(),
-            crate::nvm::command::admin::AdminCommand::DirectiveReceive => todo!(),
-            crate::nvm::command::admin::AdminCommand::VirtualizationManagement => todo!(),
-            crate::nvm::command::admin::AdminCommand::NvmeMiSend => todo!(),
-            crate::nvm::command::admin::AdminCommand::NvmeMiReceive => todo!(),
-            crate::nvm::command::admin::AdminCommand::CapacityManagement => todo!(),
-            crate::nvm::command::admin::AdminCommand::DiscoveryInformationManagement => todo!(),
-            crate::nvm::command::admin::AdminCommand::FabricZoningReceive => todo!(),
-            crate::nvm::command::admin::AdminCommand::Lockdown => todo!(),
-            crate::nvm::command::admin::AdminCommand::FabricZoningLookup => todo!(),
-            crate::nvm::command::admin::AdminCommand::ClearExportedNvmResourceConfig => todo!(),
-            crate::nvm::command::admin::AdminCommand::FabricZoningSend => todo!(),
-            crate::nvm::command::admin::AdminCommand::CreateExportedNvmSubsystem => todo!(),
-            crate::nvm::command::admin::AdminCommand::ManageExportedNvmSubsystem => todo!(),
-            crate::nvm::command::admin::AdminCommand::ManageExportedNamespace => todo!(),
-            crate::nvm::command::admin::AdminCommand::ManageExportedPort => todo!(),
-            crate::nvm::command::admin::AdminCommand::CrossControllerReset => todo!(),
-            crate::nvm::command::admin::AdminCommand::SendDiscoveryLogPage => todo!(),
-            crate::nvm::command::admin::AdminCommand::TrackSend => todo!(),
-            crate::nvm::command::admin::AdminCommand::TrackReceive => todo!(),
-            crate::nvm::command::admin::AdminCommand::MigrationSend => todo!(),
-            crate::nvm::command::admin::AdminCommand::MigrationReceive => todo!(),
-            crate::nvm::command::admin::AdminCommand::ControllerDataQueue => todo!(),
-            crate::nvm::command::admin::AdminCommand::DoorbellBufferConfig => todo!(),
-            crate::nvm::command::admin::AdminCommand::Fabrics => unreachable!(),
-            crate::nvm::command::admin::AdminCommand::FormatNvm => todo!(),
-            crate::nvm::command::admin::AdminCommand::SecuritySend => todo!(),
-            crate::nvm::command::admin::AdminCommand::SecurityReceive => todo!(),
-            crate::nvm::command::admin::AdminCommand::Sanitize => todo!(),
-            crate::nvm::command::admin::AdminCommand::LoadProgram => todo!(),
-            crate::nvm::command::admin::AdminCommand::GetLbaStatus => todo!(),
-            crate::nvm::command::admin::AdminCommand::ProgramActivationManagement => todo!(),
-            crate::nvm::command::admin::AdminCommand::MemoryRangeSetManagement => todo!(),
-            crate::nvm::command::admin::AdminCommand::SanitizeNamespace => todo!(),
+            crate::command::admin::AdminCommand::NamespaceManagement => todo!(),
+            crate::command::admin::AdminCommand::FirmwareCommit => todo!(),
+            crate::command::admin::AdminCommand::FirmwareImageDownload => todo!(),
+            crate::command::admin::AdminCommand::DeviceSelfTest => todo!(),
+            crate::command::admin::AdminCommand::NamespaceAttachment => todo!(),
+            crate::command::admin::AdminCommand::DirectiveSend => todo!(),
+            crate::command::admin::AdminCommand::DirectiveReceive => todo!(),
+            crate::command::admin::AdminCommand::VirtualizationManagement => todo!(),
+            crate::command::admin::AdminCommand::NvmeMiSend => todo!(),
+            crate::command::admin::AdminCommand::NvmeMiReceive => todo!(),
+            crate::command::admin::AdminCommand::CapacityManagement => todo!(),
+            crate::command::admin::AdminCommand::DiscoveryInformationManagement => todo!(),
+            crate::command::admin::AdminCommand::FabricZoningReceive => todo!(),
+            crate::command::admin::AdminCommand::Lockdown => todo!(),
+            crate::command::admin::AdminCommand::FabricZoningLookup => todo!(),
+            crate::command::admin::AdminCommand::ClearExportedNvmResourceConfig => todo!(),
+            crate::command::admin::AdminCommand::FabricZoningSend => todo!(),
+            crate::command::admin::AdminCommand::CreateExportedNvmSubsystem => todo!(),
+            crate::command::admin::AdminCommand::ManageExportedNvmSubsystem => todo!(),
+            crate::command::admin::AdminCommand::ManageExportedNamespace => todo!(),
+            crate::command::admin::AdminCommand::ManageExportedPort => todo!(),
+            crate::command::admin::AdminCommand::CrossControllerReset => todo!(),
+            crate::command::admin::AdminCommand::SendDiscoveryLogPage => todo!(),
+            crate::command::admin::AdminCommand::TrackSend => todo!(),
+            crate::command::admin::AdminCommand::TrackReceive => todo!(),
+            crate::command::admin::AdminCommand::MigrationSend => todo!(),
+            crate::command::admin::AdminCommand::MigrationReceive => todo!(),
+            crate::command::admin::AdminCommand::ControllerDataQueue => todo!(),
+            crate::command::admin::AdminCommand::DoorbellBufferConfig => todo!(),
+            crate::command::admin::AdminCommand::Fabrics => unreachable!(),
+            crate::command::admin::AdminCommand::FormatNvm => todo!(),
+            crate::command::admin::AdminCommand::SecuritySend => todo!(),
+            crate::command::admin::AdminCommand::SecurityReceive => todo!(),
+            crate::command::admin::AdminCommand::Sanitize => todo!(),
+            crate::command::admin::AdminCommand::LoadProgram => todo!(),
+            crate::command::admin::AdminCommand::GetLbaStatus => todo!(),
+            crate::command::admin::AdminCommand::ProgramActivationManagement => todo!(),
+            crate::command::admin::AdminCommand::MemoryRangeSetManagement => todo!(),
+            crate::command::admin::AdminCommand::SanitizeNamespace => todo!(),
         }
     }
 
@@ -431,12 +429,12 @@ impl CommandProcessor for AdminCommandProcessor {
 
 #[cfg(test)]
 mod tests {
-    use crate::nvm::Subsystem;
-    use crate::nvm::command::admin::AdminCommand;
-    use crate::nvm::controller::processing::CommandProcessor;
-    use crate::nvm::controller::processing::admin::AdminCommandProcessor;
-    use crate::nvm::controller::{Admin, Controller, QueueWorker};
-    use crate::nvm::tests::MessageOnlyPort;
+    use crate::Subsystem;
+    use crate::command::admin::AdminCommand;
+    use crate::controller::processing::CommandProcessor;
+    use crate::controller::processing::admin::AdminCommandProcessor;
+    use crate::controller::{Admin, Controller, QueueWorker};
+    use crate::tests::MessageOnlyPort;
     use holo_common::command::{
         CommandId, CommandOptions, CompletionQueueEntry, CompletionStatus, NamespaceId, NoHeadPtr,
         SglDescriptorRaw, SqeHeader, SubmissionQueueEntry,
