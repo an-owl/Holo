@@ -1,0 +1,17 @@
+[package]
+name = "holo-tcp-fabric"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+crc-fast = { workspace = true }
+futures-util = { workspace = true }
+holo-common = { workspace = true }
+holo-fabric = { workspace = true }
+tinyvec = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+zerocopy = { workspace = true }

@@ -1,12 +1,10 @@
-use crate::fabric::tcp::pdu::{
-    BigErrorStatus, CommonHeader, Header, PDUType, PduHeader, ReadyToTransfer,
-};
-use crate::fabric::{
-    FabricError, FabricInit, FabricManagement, Message, Port, PortInformation, Response, iovec,
-};
 use anyhow::{anyhow, bail};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
+use holo_fabric::{
+    FabricError, FabricInit, FabricManagement, Message, Port, PortInformation, Response, iovec,
+};
+use pdu::{BigErrorStatus, CommonHeader, Header, PDUType, PduHeader, ReadyToTransfer};
 use serde::Deserialize;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -671,7 +669,7 @@ impl Port for TcpPort {
         Ok(())
     }
 
-    fn disconnect(&'_ mut self, error: Box<super::PortError>) -> BoxFuture<'_, ()> {
+    fn disconnect(&'_ mut self, error: Box<holo_fabric::PortError>) -> BoxFuture<'_, ()> {
         async move {
             let data = self.data.get_mut();
             data.staged.clear();
@@ -860,7 +858,7 @@ impl PduReceiver {
             header_size + (hdgst as usize * 4) + pad_len + data_len + (hdgst as usize * 4),
             "Bad PDU geometry"
         );
-        let vector = &mut super::iovec![mut: header_tail, hdgst_buff, pad, &mut data, ddgst_buff];
+        let vector = &mut iovec![mut: header_tail, hdgst_buff, pad, &mut data, ddgst_buff];
         let mut vs = vector.as_mut_slice();
 
         while !vs.is_empty() {

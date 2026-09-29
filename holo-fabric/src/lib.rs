@@ -159,6 +159,7 @@ pub struct PortInformation {
     pub trsvcid: String,
 }
 
+#[macro_export]
 macro_rules! iovec {
     ($($entry:expr),*) => {
         [$(::std::io::IoSlice::new($entry),)*]
@@ -167,5 +168,3 @@ macro_rules! iovec {
         [$(::std::io::IoSliceMut::new($entry),)*]
     }
 }
-
-pub(crate) use iovec;
