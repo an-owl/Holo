@@ -1925,8 +1925,10 @@ mod tests {
         let q = QueueWorker::new(Box::new(port), sys.clone());
 
         host.send(Message::Capsule {
-            command: *include_bytes!("../../tests/packets/connect-args"),
-            command_data: Box::new(*include_bytes!("../../tests/packets/connect-data-ctl-ffff")),
+            command: *include_bytes!("../../../tests/packets/connect-args"),
+            command_data: Box::new(*include_bytes!(
+                "../../../tests/packets/connect-data-ctl-ffff"
+            )),
         })
         .await;
 
@@ -1945,7 +1947,7 @@ mod tests {
         );
 
         host.send(Message::Capsule {
-            command: *include_bytes!("../../tests/packets/get-property-cap"),
+            command: *include_bytes!("../../../tests/packets/get-property-cap"),
             command_data: Box::from([]),
         })
         .await;
@@ -1972,8 +1974,10 @@ mod tests {
         let (port, mut host) = MessageOnlyPort::new();
 
         host.send(Message::Capsule {
-            command: *include_bytes!("../../tests/packets/connect-args"),
-            command_data: Box::from(*include_bytes!("../../tests/packets/connect-data-ctl-ffff")),
+            command: *include_bytes!("../../../tests/packets/connect-args"),
+            command_data: Box::from(*include_bytes!(
+                "../../../tests/packets/connect-data-ctl-ffff"
+            )),
         })
         .await;
 
@@ -1994,12 +1998,12 @@ mod tests {
         let task = tokio::spawn(q.run());
 
         host.send(Message::Capsule {
-            command: *include_bytes!("../../tests/packets/get-property-cap"),
+            command: *include_bytes!("../../../tests/packets/get-property-cap"),
             command_data: Box::from([]),
         })
         .await;
         host.send(Message::Capsule {
-            command: *include_bytes!("../../tests/packets/get-property-cap"),
+            command: *include_bytes!("../../../tests/packets/get-property-cap"),
             command_data: Box::from([]),
         })
         .await;
@@ -2031,8 +2035,10 @@ mod tests {
         let (port, mut host) = MessageOnlyPort::new();
 
         host.send(Message::Capsule {
-            command: *include_bytes!("../../tests/packets/connect-args"),
-            command_data: Box::from(*include_bytes!("../../tests/packets/connect-data-ctl-ffff")),
+            command: *include_bytes!("../../../tests/packets/connect-args"),
+            command_data: Box::from(*include_bytes!(
+                "../../../tests/packets/connect-data-ctl-ffff"
+            )),
         })
         .await;
 
@@ -2053,7 +2059,7 @@ mod tests {
         );
 
         host.send(Message::Capsule {
-            command: *include_bytes!("../../tests/packets/property-set-cc-en"),
+            command: *include_bytes!("../../../tests/packets/property-set-cc-en"),
             command_data: Box::from([]),
         })
         .await;
@@ -2067,7 +2073,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
 
         host.send(Message::Capsule {
-            command: *include_bytes!("../../tests/packets/get-property-csts"),
+            command: *include_bytes!("../../../tests/packets/get-property-csts"),
             command_data: Box::from([]),
         })
         .await;
@@ -2094,7 +2100,7 @@ mod tests {
         tokio::spawn(queue.run());
 
         host.send(Message::Capsule {
-            command: *include_bytes!("../../tests/packets/identify-ctl"),
+            command: *include_bytes!("../../../tests/packets/identify-ctl"),
             command_data: Box::from([]),
         })
         .await;
@@ -2268,7 +2274,7 @@ indicated_len = 1
         for i in 0..0x1000 {
             info!("Iteration: {i}");
             host.send(Message::Capsule {
-                command: *include_bytes!("../../tests/packets/command_read_lba_zero"),
+                command: *include_bytes!("../../../tests/packets/command_read_lba_zero"),
                 command_data: Box::new([]),
             })
             .await;

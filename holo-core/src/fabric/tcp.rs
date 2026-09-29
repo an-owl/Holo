@@ -1265,7 +1265,7 @@ mod tests {
         .await
         .unwrap();
         socket
-            .write(include_bytes!("../../tests/packets/tcp-pdu/icreq"))
+            .write(include_bytes!("../../../tests/packets/tcp-pdu/icreq"))
             .await
             .unwrap();
         timeout!(manager.connect()).unwrap();
@@ -1275,9 +1275,11 @@ mod tests {
     async fn rx_command() {
         let (port, mut host) = get_test_ports().await;
 
-        host.write(include_bytes!("../../tests/packets/tcp-pdu/connect-full"))
-            .await
-            .unwrap();
+        host.write(include_bytes!(
+            "../../../tests/packets/tcp-pdu/connect-full"
+        ))
+        .await
+        .unwrap();
 
         let Message::Capsule {
             command,
@@ -1289,11 +1291,11 @@ mod tests {
 
         assert_eq!(
             command[..],
-            include_bytes!("../../tests/packets/tcp-pdu/message-cmd")[..]
+            include_bytes!("../../../tests/packets/tcp-pdu/message-cmd")[..]
         );
         assert_eq!(
             command_data[..],
-            include_bytes!("../../tests/packets/tcp-pdu/message-data")[..]
+            include_bytes!("../../../tests/packets/tcp-pdu/message-data")[..]
         );
     }
 
@@ -1302,7 +1304,7 @@ mod tests {
         let (port, mut host) = get_test_ports().await;
 
         host.write(include_bytes!(
-            "../../tests/packets/tcp-pdu/command-no-data"
+            "../../../tests/packets/tcp-pdu/command-no-data"
         ))
         .await
         .unwrap();
@@ -1315,7 +1317,7 @@ mod tests {
             } => {
                 assert_eq!(
                     command,
-                    *include_bytes!("../../tests/packets/tcp-pdu/command-noo-data-sqe")
+                    *include_bytes!("../../../tests/packets/tcp-pdu/command-noo-data-sqe")
                 );
                 assert!(command_data.is_empty());
             }
@@ -1381,7 +1383,7 @@ mod tests {
         let port = TcpPort::new(ctl_listen.local_addr().unwrap(), stream);
 
         host.write(include_bytes!(
-            "../../tests/packets/tcp-pdu/bad/icreq-bad-id"
+            "../../../tests/packets/tcp-pdu/bad/icreq-bad-id"
         ))
         .await
         .unwrap();
@@ -1424,7 +1426,7 @@ mod tests {
             port.disconnect(Box::new(ShutdownPackage::FabricError(
                 BigErrorStatus::InvalidPduHeaderField(0),
                 Box::from(*include_bytes!(
-                    "../../tests/packets/tcp-pdu/bad/icreq-bad-id"
+                    "../../../tests/packets/tcp-pdu/bad/icreq-bad-id"
                 )),
             ))),
         )
@@ -1455,7 +1457,7 @@ mod tests {
             port.disconnect(Box::new(ShutdownPackage::FabricError(
                 BigErrorStatus::InvalidPduHeaderField(0),
                 Box::from(*include_bytes!(
-                    "../../tests/packets/tcp-pdu/bad/icreq-bad-id"
+                    "../../../tests/packets/tcp-pdu/bad/icreq-bad-id"
                 )),
             ))),
         )
@@ -1471,7 +1473,7 @@ mod tests {
 
         let (port, mut host) = get_test_ports().await;
         let mut h2c_data_header: pdu::H2CData = try_transmute!(*include_bytes!(
-            "../../tests/packets/tcp-pdu/h2c_data_header"
+            "../../../tests/packets/tcp-pdu/h2c_data_header"
         ))
         .unwrap();
 
@@ -1523,11 +1525,11 @@ mod tests {
 
         let (port, mut host) = get_test_ports().await;
         let mut h2c_data_header: pdu::H2CData = try_transmute!(*include_bytes!(
-            "../../tests/packets/tcp-pdu/h2c_data_header"
+            "../../../tests/packets/tcp-pdu/h2c_data_header"
         ))
         .unwrap();
         let mut r2t_expected: ReadyToTransfer = try_transmute!(*include_bytes!(
-            "../../tests/packets/tcp-pdu/r2t_header_generic"
+            "../../../tests/packets/tcp-pdu/r2t_header_generic"
         ))
         .unwrap();
 
@@ -1583,7 +1585,7 @@ mod tests {
 
         let (port, mut host) = get_test_ports().await;
         let mut h2c_data_header: pdu::H2CData = try_transmute!(*include_bytes!(
-            "../../tests/packets/tcp-pdu/h2c_data_header"
+            "../../../tests/packets/tcp-pdu/h2c_data_header"
         ))
         .unwrap();
 
@@ -1645,7 +1647,7 @@ mod tests {
 
         let (port, mut host) = get_test_ports().await;
         let mut h2c_data_header: pdu::H2CData = try_transmute!(*include_bytes!(
-            "../../tests/packets/tcp-pdu/h2c_data_header"
+            "../../../tests/packets/tcp-pdu/h2c_data_header"
         ))
         .unwrap();
 
@@ -1699,7 +1701,7 @@ mod tests {
 
         let (port, mut host) = get_test_ports().await;
         let mut h2c_data_header_raw =
-            *include_bytes!("../../tests/packets/tcp-pdu/h2c_data_header");
+            *include_bytes!("../../../tests/packets/tcp-pdu/h2c_data_header");
         let h2c_data_common: &mut CommonHeader =
             zerocopy::TryFromBytes::try_mut_from_prefix(&mut h2c_data_header_raw)
                 .unwrap()
@@ -1755,7 +1757,7 @@ mod tests {
 
         let (port, mut host) = get_test_ports().await;
         let mut h2c_data_header: pdu::H2CData = try_transmute!(*include_bytes!(
-            "../../tests/packets/tcp-pdu/h2c_data_header"
+            "../../../tests/packets/tcp-pdu/h2c_data_header"
         ))
         .unwrap();
         let ctl_task = tokio::spawn(async move {

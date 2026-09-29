@@ -305,9 +305,9 @@ mod tests {
             async {
                 // note: Captured from Wireshark
                 Ok(Message::Capsule {
-                    command: *include_bytes!("../tests/packets/connect-args"),
+                    command: *include_bytes!("../../tests/packets/connect-args"),
                     command_data: Box::from(*include_bytes!(
-                        "../tests/packets/connect-data-ctl-ffff"
+                        "../../tests/packets/connect-data-ctl-ffff"
                     )),
                 })
             }
