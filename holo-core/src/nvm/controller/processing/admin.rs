@@ -15,7 +15,7 @@ pub mod log_page;
 use crate::nvm::controller::processing::admin::features::FeatureId;
 use crate::nvm::controller::processing::admin::log_page::{LogPageArgs, LogPageId, LogPageOffset};
 use crate::nvm::controller::{Admin, Controller};
-use crate::string::Pstr;
+use holo_common::string::Pstr;
 pub use identify::IdentifyArgs;
 use identify::*;
 

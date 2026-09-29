@@ -319,11 +319,11 @@ pub(super) struct FirmwareSlotInfo {
     // Low nibble indicates current firmware
     // High nibble indicates firmware after reset.
     active_info: u8,
-    firmware_slot: [crate::string::Pstr<8>; 8],
+    firmware_slot: [holo_common::string::Pstr<8>; 8],
 }
 
 impl FirmwareSlotInfo {
-    pub(super) fn new(current: u8, next: u8, versions: [crate::string::Pstr<8>; 8]) -> Self {
+    pub(super) fn new(current: u8, next: u8, versions: [holo_common::string::Pstr<8>; 8]) -> Self {
         assert_ne!(
             next & 0xf0,
             0,

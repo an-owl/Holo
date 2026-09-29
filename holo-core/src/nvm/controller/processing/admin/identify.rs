@@ -1,8 +1,8 @@
 use crate::nvm::controller::ControllerId;
-use crate::string::Pstr;
 use bitfield::{bitfield_bitrange, bitfield_fields};
 use bitflags::bitflags;
 use holo_common::command::SubmissionQueueEntry;
+use holo_common::string::Pstr;
 use std::num::*;
 use zerocopy::{Immutable, IntoBytes, TryFromBytes};
 
