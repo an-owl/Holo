@@ -1,4 +1,4 @@
-pub use crate::controller::processing::admin::log_page::{
+pub use admin::log_page::{
     CommandSubmissionAndExecution, CommandSubmissionAndExecutionRelaxations,
     CommandsAndEffectsBits, CommandsAndEffectsField,
 };

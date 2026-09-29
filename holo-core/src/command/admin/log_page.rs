@@ -3,7 +3,7 @@ use holo_common::command::{CompletionStatus, NvmeGenericStatus, SubmissionQueueE
 use tracing::{error, warn};
 use zerocopy::{Immutable, IntoBytes, TryFromBytes, Unaligned};
 
-pub(super) const SUPPORTED_PAGES: [LidSupported; 1024] = {
+pub(crate) const SUPPORTED_PAGES: [LidSupported; 1024] = {
     let mut base = [LidSupported::not_supported(); 1024];
     base[LogPageId::SupportedLogPages as usize] = supported_log_page!(SupportedAttrs::SUPPORTED, 0);
     base[LogPageId::ErrorInformation as usize] = supported_log_page!(SupportedAttrs::SUPPORTED, 0);
@@ -20,7 +20,7 @@ pub(super) const SUPPORTED_PAGES: [LidSupported; 1024] = {
 #[repr(u8)]
 #[expect(unused)]
 #[derive(Copy, Clone, Eq, PartialEq, Debug, TryFromBytes)]
-pub(super) enum LogPageId {
+pub(crate) enum LogPageId {
     SupportedLogPages = 0x0,
     ErrorInformation = 0x1,
     ControllerHealthInformation = 0x2,
@@ -31,20 +31,20 @@ pub(super) enum LogPageId {
 
 #[derive(Copy, Clone, Debug)]
 #[expect(unused)]
-pub(super) struct LogPageArgs {
-    pub(super) log_page: LogPageId,
-    pub(super) page_param: u8, // actually 7 bit
+pub(crate) struct LogPageArgs {
+    pub(crate) log_page: LogPageId,
+    pub(crate) page_param: u8, // actually 7 bit
     /// Indicates whether an asynchronous event can be dropped by the controller.
-    pub(super) retain_async_event: bool,
-    pub(super) num_dwords: u32,
-    pub(super) log_specific_id: u16,
-    pub(super) log_page_offset: LogPageOffset,
-    pub(super) uuid_index: u8,
-    pub(super) command_set_id: u8,
+    pub(crate) retain_async_event: bool,
+    pub(crate) num_dwords: u32,
+    pub(crate) log_specific_id: u16,
+    pub(crate) log_page_offset: LogPageOffset,
+    pub(crate) uuid_index: u8,
+    pub(crate) command_set_id: u8,
 }
 
 impl LogPageArgs {
-    pub(super) fn new(sqe: &SubmissionQueueEntry) -> Result<Self, u64> {
+    pub(crate) fn new(sqe: &SubmissionQueueEntry) -> Result<Self, u64> {
         let ot = (sqe.dword_10[4] & (1 << 23)) != 0;
 
         let offset_raw = sqe.dword_10[2] as u64 | ((sqe.dword_10[3] as u64) << 32);
@@ -77,14 +77,14 @@ impl LogPageArgs {
     /// Fetches the number of requested bytes.
     ///
     /// Note: this is limited to `0x4000`, because the `LogPageAttrs::LOG_PAGE_EXTENDED_DATA_SUPPORT` is not set.
-    pub(super) const fn len_bytes(&self) -> usize {
+    pub(crate) const fn len_bytes(&self) -> usize {
         (((self.num_dwords) & ((1 << 12) - 1)) as usize * 4) + 4 // zero based value must be incremented by one
     }
 
     /// Returns the log page data range indicated by self.
     ///
     /// If self indicates an index then the range will always be `0..self.len_bytes()`
-    pub(super) const fn range(&self) -> core::ops::Range<usize> {
+    pub(crate) const fn range(&self) -> core::ops::Range<usize> {
         let start = match self.log_page_offset {
             LogPageOffset::Offset(n) => n as usize,
             LogPageOffset::Index(_) => 0,
@@ -95,7 +95,7 @@ impl LogPageArgs {
 }
 
 #[derive(Copy, Clone, Debug)]
-pub(super) enum LogPageOffset {
+pub(crate) enum LogPageOffset {
     Offset(u64),
     Index(u64),
 }
@@ -112,7 +112,7 @@ impl LogPageOffset {
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, IntoBytes, Immutable)]
-pub(super) struct LidSupported {
+pub(crate) struct LidSupported {
     log_page_attrs: SupportedAttrs,
     specific_parameter: u16,
 }
@@ -159,7 +159,7 @@ bitflags! {
 
 const COMMAND_SET_LEN: usize = 256 * 4;
 
-pub(super) fn get_supported_commands(
+pub(crate) fn get_supported_commands(
     log_page_args: LogPageArgs,
 ) -> Result<Box<[u8]>, CompletionStatus> {
     let LogPageOffset::Offset(offset) = log_page_args.log_page_offset else {
@@ -259,41 +259,41 @@ pub enum CommandSubmissionAndExecutionRelaxations {
 
 #[derive(Copy, Clone, Debug, IntoBytes, Immutable, Unaligned)]
 #[repr(C, packed)]
-pub(super) struct HealthStatus {
-    pub(super) warning: CriticalWarning,
-    pub(super) composite_temp: u16,
-    pub(super) available_spare: u8,
-    pub(super) available_spare_threshold: u8,
-    pub(super) percentage_used: u8,
-    pub(super) endurance_group_warning: EnduranceGroupWarning,
-    pub(super) _reserved_0: [u8; 25],
-    pub(super) data_units_read: u128,
-    pub(super) data_units_written: u128,
-    pub(super) host_read_commands: u128,
-    pub(super) host_write_commands: u128,
-    pub(super) controller_busy_time: u128,
-    pub(super) power_cycles: u128,
-    pub(super) power_on_hours: u128,
-    pub(super) unexpected_power_losses: u128,
-    pub(super) data_integrity_errors: u128,
-    pub(super) error_log_page_entries: u128,
-    pub(super) warning_temp_time: u32,
-    pub(super) critical_temp_time: u32,
-    pub(super) temp_sensor: [u16; 8],
-    pub(super) therm_mgmt_temp_1_transition_count: u32,
-    pub(super) therm_mgmt_temp_2_transition_count: u32,
-    pub(super) total_therm_mgmt_temp_1_transition_time: u32,
-    pub(super) total_therm_mgmt_temp_2_transition_time: u32,
-    pub(super) operational_lifetime_energy_consumed: u64,
-    pub(super) interval_power_measurement: u32,
-    pub(super) _reserved_1: [u8; 268],
+pub(crate) struct HealthStatus {
+    pub(crate) warning: CriticalWarning,
+    pub(crate) composite_temp: u16,
+    pub(crate) available_spare: u8,
+    pub(crate) available_spare_threshold: u8,
+    pub(crate) percentage_used: u8,
+    pub(crate) endurance_group_warning: EnduranceGroupWarning,
+    pub(crate) _reserved_0: [u8; 25],
+    pub(crate) data_units_read: u128,
+    pub(crate) data_units_written: u128,
+    pub(crate) host_read_commands: u128,
+    pub(crate) host_write_commands: u128,
+    pub(crate) controller_busy_time: u128,
+    pub(crate) power_cycles: u128,
+    pub(crate) power_on_hours: u128,
+    pub(crate) unexpected_power_losses: u128,
+    pub(crate) data_integrity_errors: u128,
+    pub(crate) error_log_page_entries: u128,
+    pub(crate) warning_temp_time: u32,
+    pub(crate) critical_temp_time: u32,
+    pub(crate) temp_sensor: [u16; 8],
+    pub(crate) therm_mgmt_temp_1_transition_count: u32,
+    pub(crate) therm_mgmt_temp_2_transition_count: u32,
+    pub(crate) total_therm_mgmt_temp_1_transition_time: u32,
+    pub(crate) total_therm_mgmt_temp_2_transition_time: u32,
+    pub(crate) operational_lifetime_energy_consumed: u64,
+    pub(crate) interval_power_measurement: u32,
+    pub(crate) _reserved_1: [u8; 268],
 }
 
 #[derive(Copy, Clone, Debug, IntoBytes, Immutable)]
-pub(super) struct CriticalWarning(u8);
+pub(crate) struct CriticalWarning(u8);
 
 #[derive(Copy, Clone, Debug, IntoBytes, Immutable)]
-pub(super) struct EnduranceGroupWarning(u8);
+pub(crate) struct EnduranceGroupWarning(u8);
 
 bitflags! {
     impl CriticalWarning: u8 {
@@ -315,7 +315,7 @@ bitflags! {
 
 #[derive(Copy, Clone, IntoBytes, Immutable)]
 #[expect(unused)]
-pub(super) struct FirmwareSlotInfo {
+pub(crate) struct FirmwareSlotInfo {
     // Low nibble indicates current firmware
     // High nibble indicates firmware after reset.
     active_info: u8,
@@ -323,7 +323,7 @@ pub(super) struct FirmwareSlotInfo {
 }
 
 impl FirmwareSlotInfo {
-    pub(super) fn new(current: u8, next: u8, versions: [holo_common::string::Pstr<8>; 8]) -> Self {
+    pub(crate) fn new(current: u8, next: u8, versions: [holo_common::string::Pstr<8>; 8]) -> Self {
         assert_ne!(
             next & 0xf0,
             0,

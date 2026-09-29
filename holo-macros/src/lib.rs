@@ -212,14 +212,14 @@ impl ToTokens for CmdAttrs {
             .cmd_restrictions
             .clone()
             .map(|e| e.to_token_stream())
-            .unwrap_or(quote! {::holo_nvme::controller::processing::admin::log_page::CommandSubmissionAndExecution::NoRestriction});
+            .unwrap_or(quote! {::holo_nvme::command::admin::log_page::CommandSubmissionAndExecution::NoRestriction});
 
         let relaxed = self.relaxed_restrictions.clone()
             .map(|e| e.to_token_stream())
-            .unwrap_or(quote! {::holo_nvme::controller::processing::admin::log_page::CommandSubmissionAndExecutionRelaxations::NoRecommendation});
+            .unwrap_or(quote! {::holo_nvme::command::admin::log_page::CommandSubmissionAndExecutionRelaxations::NoRecommendation});
 
         tokens.append_all(quote! {
-            ::holo_nvme::controller::processing::admin::log_page::CommandsAndEffectsBits::from_bits_truncate(#bits),#restrictions,#relaxed
+            ::holo_nvme::command::admin::log_page::CommandsAndEffectsBits::from_bits_truncate(#bits),#restrictions,#relaxed
         })
     }
 }

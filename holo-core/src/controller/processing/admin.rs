@@ -4,20 +4,18 @@ use holo_common::command::{
     CompletionQueueEntry, CompletionStatus, NamespaceId, NoHeadPtr, NvmeCommandStatus,
     NvmeGenericStatus, SubmissionQueueEntry,
 };
+use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use tracing::{debug, error, info, instrument, trace, warn};
 use zerocopy::{IntoBytes, try_transmute};
 
-pub mod features;
-pub mod identify;
-pub mod log_page;
-
-use crate::controller::processing::admin::features::FeatureId;
-use crate::controller::processing::admin::log_page::{LogPageArgs, LogPageId, LogPageOffset};
+use crate::command::admin::features::{Feature, FeatureId, HostBehaviourSupport};
+use crate::command::admin::identify::*;
+use crate::command::admin::log_page::{LogPageArgs, LogPageId, LogPageOffset};
+use crate::command::admin::{features, log_page};
 use crate::controller::{Admin, Controller};
 use holo_common::string::Pstr;
-pub use identify::IdentifyArgs;
-use identify::*;
 
 #[derive(Clone)]
 pub struct AdminCommandProcessor(Arc<super::super::QueueWorker<Admin>>);
@@ -218,7 +216,7 @@ impl AdminCommandProcessor {
             crate::command::admin::AdminCommand::SetFeatures => {
                 match FeatureId::try_from_cqe(&sqe) {
                     Some((feature, save)) => {
-                        let (c, n) = features::set_features(self, &sqe, feature, save, data).await;
+                        let (c, n) = set_features(self, &sqe, feature, save, data).await;
                         (c, n, Vec::new())
                     }
                     None => (
@@ -424,6 +422,132 @@ impl CommandProcessor for AdminCommandProcessor {
                 })
                 .await
         }
+    }
+}
+
+#[instrument(skip(cx, sqe, data))]
+pub(super) async fn set_features(
+    cx: &AdminCommandProcessor,
+    sqe: &SubmissionQueueEntry,
+    feature: FeatureId,
+    save: bool,
+    data: Vec<Box<[u8]>>,
+) -> (CompletionStatus, u64) {
+    let data_len = data.iter().map(|e| e.len()).sum::<usize>();
+    if data_len != 512 {
+        warn!("Unexpected SetFeatures data length: {data_len}, expected 512 bytes");
+    }
+    if save {
+        error!("Save bit was set");
+        return (
+            CompletionStatus::new_simple(NvmeCommandStatus::FeatureIdentifierNotSavable),
+            0,
+        );
+    }
+
+    debug!("Setting {feature:?}");
+    match feature {
+        FeatureId::Arbitration => {
+            let Some(ctl) = cx.0.controller.upgrade() else {
+                return (
+                    CompletionStatus::new_simple(NvmeGenericStatus::InternalDeviceError),
+                    0,
+                );
+            };
+
+            let t = crate::command::admin::features::ArbitrationArgs::new(sqe);
+            ctl.state
+                .arbitration_size
+                .store(t.burst_size, Ordering::Relaxed);
+            (CompletionStatus::success(), 0)
+        }
+
+        FeatureId::NumberQueues => {
+            let Some(ctl) = cx.0.controller.upgrade() else {
+                return (
+                    CompletionStatus::new_simple(NvmeGenericStatus::InternalDeviceError),
+                    0,
+                );
+            };
+
+            let queues_encoded = sqe.dword_10[1];
+            let completion = (queues_encoded as u16) + 1;
+            let submission = ((queues_encoded >> 16) as u16) + 1;
+
+            // 65_535 is max number of queues defined in the NVMe 2.3 spec
+            // Ensures that neither value is above the max
+            if completion.max(submission) >= 65_535 {
+                return (
+                    CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                    0,
+                );
+            }
+
+            let mut l = ctl.inner.write().await;
+            if l.submission_queues.is_some() | l.completion_queues.is_some() {
+                error!("Number of queues has already been set");
+                return (
+                    CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable),
+                    0,
+                );
+            }
+
+            l.completion_queues = Some(NonZeroU32::new(completion as u32).unwrap());
+            l.submission_queues = Some(NonZeroU32::new(completion as u32).unwrap());
+
+            warn!("Number of queues has no effects");
+
+            (CompletionStatus::success(), queues_encoded as u64)
+        }
+        FeatureId::HostBehaviourSupport => {
+            let Some(ctl) = cx.0.controller.upgrade() else {
+                panic!("Controller vanished")
+            };
+
+            let mut args_raw = [0u8; size_of::<HostBehaviourSupport>()];
+            for (&src, dst) in data.iter().flatten().zip(args_raw.iter_mut()) {
+                *dst = src;
+            }
+
+            let args: Result<HostBehaviourSupport, _> = try_transmute!(args_raw);
+            match args {
+                Ok(mut args) => {
+                    if args.is_sane() {
+                        debug!("{args:?}");
+                        let acre = std::mem::take(&mut args.advanced_command_retry_enable);
+                        if args.try_close().is_err() {
+                            return (
+                                CompletionStatus::new_simple(
+                                    NvmeCommandStatus::FeatureNotChangeable,
+                                ),
+                                0,
+                            );
+                        }
+
+                        ctl.state
+                            .advanced_command_retry
+                            .store(acre, Ordering::Relaxed);
+
+                        (CompletionStatus::success(), 0)
+                    } else {
+                        error!("Args not sane, returning error");
+                        (
+                            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable),
+                            0,
+                        )
+                    }
+                }
+
+                Err(_) => (
+                    CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable),
+                    0,
+                ),
+            }
+        }
+        _ => (
+            CompletionStatus::new_simple(NvmeCommandStatus::FeatureNotChangeable),
+            0,
+        ),
     }
 }
 

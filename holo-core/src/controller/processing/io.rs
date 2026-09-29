@@ -33,8 +33,8 @@ const NVM_IO_VERSION: u32 = 0x00010200;
 
 mod bogus_processor;
 mod file_io;
-pub use super::admin::IdentifyArgs;
-use crate::controller::processing::admin::identify::IdentifyPage;
+pub use crate::command::admin::identify::IdentifyArgs;
+use crate::command::admin::identify::IdentifyPage;
 pub use bogus_processor::BogusProcessor;
 pub use file_io::FileIo;
 
@@ -155,7 +155,7 @@ pub trait NvmIoNamespace: Send + Sync + 'static {
     // This uses Vec which isn't really ideal, but this is not called frequently anyway
     fn get_descriptors(
         &self,
-    ) -> impl Future<Output = Vec<super::admin::identify::NsDescriptor>> + Send;
+    ) -> impl Future<Output = Vec<crate::command::admin::identify::NsDescriptor>> + Send;
 }
 
 impl<T> IoCommandEngine for T

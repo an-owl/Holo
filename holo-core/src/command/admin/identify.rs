@@ -26,7 +26,7 @@ impl IdentifyArgs {
     /// On failure this will return an integer indicating which field of the [SubmissionQueueEntry]
     /// was invalid. The caller should return a [crate::nvm::command::CompletionQueueEntry] with the status set to
     /// [crate::nvm::command::NvmeGenericStatus::InvalidFieldInCommand].
-    pub(super) fn from_sqe(sqe: &SubmissionQueueEntry) -> Result<Self, u64> {
+    pub(crate) fn from_sqe(sqe: &SubmissionQueueEntry) -> Result<Self, u64> {
         let cns = zerocopy::try_transmute!(sqe.dword_10[0].as_bytes()[0]).map_err(|_| 40u64)?;
         Ok(Self {
             cns,
@@ -80,7 +80,7 @@ pub enum IdentifyPage {
 #[repr(u8)]
 #[expect(unused)]
 #[derive(Copy, Clone, Debug, TryFromBytes, IntoBytes)]
-pub(super) enum CommandSetIdentifiers {
+pub(crate) enum CommandSetIdentifiers {
     Nvm = 0,
     KeyValue = 1,
     ZonedNamespace = 2,
@@ -90,7 +90,7 @@ pub(super) enum CommandSetIdentifiers {
 
 #[repr(C)]
 #[derive(Clone, IntoBytes, Immutable)]
-pub(super) struct IdentifyCtl {
+pub(crate) struct IdentifyCtl {
     id: PciId,
     serial_number: Pstr<20>,
     model_number: Pstr<40>,
@@ -159,7 +159,7 @@ impl IdentifyCtl {
             // todo: review for RDMA
             max_data_transfer_size: 32, // `1 << max_data_transfer_size` == actual
             controller_id: ctl_id,
-            nvme_version: super::super::super::properties::constants::NVME_VERSION,
+            nvme_version: crate::controller::properties::constants::NVME_VERSION,
             rtd3_resume_latency: None,
             rtd3_entry_latency: None,
             optional_async_events: OptionalAsyncEvents::empty(),
@@ -192,7 +192,7 @@ impl IdentifyCtl {
         }
     }
 
-    pub(super) fn transmute(self) -> [u8; 4096] {
+    pub(crate) fn transmute(self) -> [u8; 4096] {
         // SAFETY: [u8;4096] has no invalid variants
         // We cannot use IntoBytes here because Option<NonZeroUN> does not implement Immutable.
         unsafe { std::mem::transmute(self) }
@@ -839,7 +839,6 @@ enum UnlimitedPowerScale {
 }
 
 #[repr(u8)]
-#[expect(unused)]
 #[derive(Copy, Clone, Debug)]
 pub enum NsDescriptor {
     IeeeExtendedUniqueId(u64) = 1,

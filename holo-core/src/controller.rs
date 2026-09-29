@@ -28,7 +28,7 @@ use tracing::{debug, error, info, instrument, trace, warn};
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
 pub(crate) mod processing;
-mod properties;
+pub(crate) mod properties;
 mod signalling;
 
 const PARALLEL_COMMANDS: u16 = 64;

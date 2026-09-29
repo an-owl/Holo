@@ -1,4 +1,4 @@
-use crate::controller::processing::admin::identify::NsDescriptor;
+use crate::command::admin::identify::NsDescriptor;
 use crate::controller::processing::io::{IoCmdIdentifyNsDataStruct, NvmIdentifyNs, NvmIoArgs};
 use anyhow::bail;
 use holo_common::command::{CommandSet, CompletionStatus};

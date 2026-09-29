@@ -283,7 +283,7 @@ impl NamespaceContainer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::controller::processing::admin::IdentifyArgs;
+    use crate::command::admin::identify::IdentifyArgs;
     use futures_util::FutureExt;
     use futures_util::future::BoxFuture;
     use holo_common::command::{

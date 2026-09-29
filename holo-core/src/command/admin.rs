@@ -1,5 +1,9 @@
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
+pub(crate) mod features;
+pub(crate) mod identify;
+pub mod log_page;
+
 #[holo_macros::command_set(pub(crate) ADMIN_COMMAND_MANIFEST)]
 #[repr(u8)]
 #[derive(
