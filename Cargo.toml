@@ -1,5 +1,5 @@
 [workspace]
-members = ["holo-common", "holo-core", "holo-macros"]
+members = ["holo-common", "holo-core", "holo-macros", "holo-fabric"]
 default-members = ["holo-core", "holo-common"]
 
 [workspace.package]
@@ -23,6 +23,7 @@ fast-async-mutex = "0.6.7"
 futures-util = "0.3.32"
 holo-common = { path = "holo-common" }
 holo-core = { path = "holo-core" }
+holo-fabric = { path = "holo-fabric" }
 holo-macros = { path = "holo-macros" }
 rand = "0.10.1"
 serde = { version = "1.0.228", features = ["derive"] }

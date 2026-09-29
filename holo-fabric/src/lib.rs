@@ -3,8 +3,6 @@ use futures_util::future::BoxFuture;
 use std::fmt::{Display, Formatter};
 use tracing::error;
 
-pub mod tcp;
-
 /// Represents a fabric management layer that manages ports.
 pub trait FabricManagement: Send + Sync {
     /// Waits until a connection is open, returns immediately if it already is.

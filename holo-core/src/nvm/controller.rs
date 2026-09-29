@@ -1,4 +1,3 @@
-use crate::fabric::{FabricError, Message, Response};
 use crate::nvm::ControllerAlloc;
 use crate::nvm::command::CommandDataDirection;
 use crate::nvm::command::fabrics::{FabricsCommand, FabricsCommandEngine, FabricsCommandResult};
@@ -13,6 +12,7 @@ use holo_common::command::{
     NvmeCommandStatus, NvmeGenericStatus, RetryDelay, SglDescriptorRaw, SubmissionQueueEntry,
 };
 use holo_common::nqn::NvmeQualifiedName;
+use holo_fabric::{FabricError, Message, Port, Response};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Formatter;
 use std::future::poll_fn;
@@ -537,7 +537,7 @@ pub(super) struct QueueWorker<Q> {
 }
 
 impl QueueWorker<Unbound> {
-    pub(super) fn new(port: Box<dyn crate::fabric::Port>, subsys: Arc<super::Subsystem>) -> Self {
+    pub(super) fn new(port: Box<dyn Port>, subsys: Arc<super::Subsystem>) -> Self {
         Self {
             port: PortReceiver::new(port),
             queue_id: 0,
@@ -973,7 +973,7 @@ impl<Q> QueueWorker<Q> {
     /// [IoQueue] must be non-zero for arbitration reasons.
     #[cfg(test)]
     fn new_test(
-        port: impl crate::fabric::Port + 'static,
+        port: impl Port + 'static,
         sys: &Arc<super::Subsystem>,
         ctl: &Arc<Controller>,
         qid: impl TryInto<NonZeroU16>,
@@ -1674,7 +1674,7 @@ impl OutboundManager {
     ///
     /// This fn will return `false` when the queue is empty or a response is unable to be sent due
     /// to a transport error.
-    async fn run_one(&self, port: &dyn crate::fabric::Port) -> bool {
+    async fn run_one(&self, port: &dyn Port) -> bool {
         // todo: Ideally I'd like to eliminate the performance overhead of locking the mutex
         let mut l = self.futures.lock().await;
         match l.pop_front() {
@@ -1790,11 +1790,11 @@ enum Inspected {
 }
 
 struct PortReceiver {
-    port: tokio::sync::RwLock<Box<dyn crate::fabric::Port>>,
+    port: tokio::sync::RwLock<Box<dyn Port>>,
 }
 
 impl PortReceiver {
-    fn new(port: Box<dyn crate::fabric::Port>) -> Self {
+    fn new(port: Box<dyn Port>) -> Self {
         Self {
             port: tokio::sync::RwLock::new(port),
         }
@@ -1812,7 +1812,7 @@ impl PortReceiver {
         self.port.read().await.receive_data(command.raw(), sgl)
     }
 
-    async fn disconnect(&self, err: Box<holo_nvme::fabric::PortError>) {
+    async fn disconnect(&self, err: Box<holo_fabric::PortError>) {
         self.port.write().await.disconnect(err).await
     }
 }
@@ -1841,10 +1841,10 @@ pub const fn is_fabric_immediate(sqe: &SubmissionQueueEntry) -> bool {
 mod tests {
     use super::super::tests::{MessageOnlyPort, TestPort};
     use super::*;
-    use crate::fabric::{Message, PortInformation, Response};
     use crate::nvm::{ControllerDynamic, Subsystem};
     use futures_util::future::BoxFuture;
     use holo_common::command::{NamespaceId, SglDescriptorRaw};
+    use holo_fabric::{Message, PortInformation, Response};
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::select;
@@ -2134,7 +2134,7 @@ mod tests {
 
     struct FailPort;
 
-    impl holo_nvme::fabric::Port for FailPort {
+    impl holo_fabric::Port for FailPort {
         fn receive(&self) -> BoxFuture<'_, anyhow::Result<Message>> {
             async { Ok(Message::FabricError(FabricError::IsShutdown)) }.boxed()
         }
@@ -2147,10 +2147,7 @@ mod tests {
             unimplemented!()
         }
 
-        fn disconnect(
-            &mut self,
-            _err: Box<holo_nvme::fabric::PortError>,
-        ) -> BoxFuture<'static, ()> {
+        fn disconnect(&mut self, _err: Box<holo_fabric::PortError>) -> BoxFuture<'static, ()> {
             unimplemented!()
         }
 

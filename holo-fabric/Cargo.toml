@@ -1,0 +1,11 @@
+[package]
+name = "holo-fabric"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+futures-util = { workspace = true }
+holo-common = { workspace = true }
+tracing = { workspace = true }
+toml = { workspace = true }

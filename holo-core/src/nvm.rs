@@ -1,8 +1,8 @@
-use crate::fabric::{FabricManagement, Port, locate_fabrics_config};
 use crate::nvm::controller::processing::io::NvmIoNamespace;
 use crate::nvm::controller::{ConnectedQueue, Controller, ControllerId, processing};
 use anyhow::bail;
 use holo_common::command::{FabricsStatus, GeneralStatus, NamespaceId, NvmeGenericStatus};
+use holo_fabric::{FabricInit, FabricManagement, Port, locate_fabrics_config};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tracing::{debug, error, info, instrument, trace, warn};
@@ -23,7 +23,7 @@ impl Subsystem {
     /// The configuration mass be passed in the TOML format.
 
     #[instrument(skip_all)]
-    pub async fn new<Fab: FabricManagement + crate::fabric::FabricInit>(
+    pub async fn new<Fab: FabricManagement + FabricInit>(
         config: &str,
     ) -> anyhow::Result<Arc<Self>> {
         let fabrics = locate_fabrics_config(config)?;
@@ -281,13 +281,13 @@ impl NamespaceContainer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fabric::{Message, PortInformation, Response};
     use crate::nvm::controller::processing::admin::IdentifyArgs;
     use futures_util::FutureExt;
     use futures_util::future::BoxFuture;
     use holo_common::command::{
         CompletionQueueEntry, CompletionStatus, NoHeadPtr, SglDescriptorRaw, SubmissionQueueEntry,
     };
+    use holo_fabric::{Message, Port, PortError, PortInformation, Response};
 
     pub struct TestPort;
 
@@ -313,10 +313,7 @@ mod tests {
             Ok(())
         }
 
-        fn disconnect(
-            &mut self,
-            _err: Box<holo_nvme::fabric::PortError>,
-        ) -> BoxFuture<'static, ()> {
+        fn disconnect(&mut self, _err: Box<PortError>) -> BoxFuture<'static, ()> {
             unimplemented!()
         }
 
@@ -392,10 +389,7 @@ mod tests {
             Ok(())
         }
 
-        fn disconnect(
-            &mut self,
-            _err: Box<holo_nvme::fabric::PortError>,
-        ) -> BoxFuture<'static, ()> {
+        fn disconnect(&mut self, _err: Box<PortError>) -> BoxFuture<'static, ()> {
             async {}.boxed()
         }
 
