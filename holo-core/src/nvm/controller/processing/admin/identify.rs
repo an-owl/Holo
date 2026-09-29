@@ -2,6 +2,7 @@ use crate::nvm::controller::ControllerId;
 use bitfield::{bitfield_bitrange, bitfield_fields};
 use bitflags::bitflags;
 use holo_common::command::SubmissionQueueEntry;
+use holo_common::nqn::NvmeQualifiedName;
 use holo_common::string::Pstr;
 use std::num::*;
 use zerocopy::{Immutable, IntoBytes, TryFromBytes};
@@ -136,11 +137,7 @@ pub(super) struct IdentifyCtl {
 }
 
 impl IdentifyCtl {
-    pub const fn new(
-        id: PciId,
-        ctl_id: ControllerId,
-        subsys_nqn: crate::NvmeQualifiedName,
-    ) -> Self {
+    pub const fn new(id: PciId, ctl_id: ControllerId, subsys_nqn: NvmeQualifiedName) -> Self {
         let serial_number = match option_env!("HOLO_SERIAL") {
             Some(serial_number) => serial_number,
             None => "0",
@@ -379,12 +376,12 @@ struct NvmCommandSetAttributes {
     nvm_subsys_cdq_memory_ranges: Option<NonZeroU16>,
     max_controller_data_queue_prp_count: Option<NonZeroU16>,
     _reserved2: [u8; 180],
-    nvm_subsys_nqn: crate::NvmeQualifiedName,
+    nvm_subsys_nqn: NvmeQualifiedName,
     _reserved3: [u8; 768],
 }
 
 impl NvmCommandSetAttributes {
-    const fn new(subsys_nqn: crate::NvmeQualifiedName) -> Self {
+    const fn new(subsys_nqn: NvmeQualifiedName) -> Self {
         Self {
             sq_ent_size: QueueEntSize::new(6, 6),
             cq_ent_size: QueueEntSize::new(4, 4),

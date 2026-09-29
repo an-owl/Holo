@@ -1,4 +1,3 @@
-use crate::NvmeQualifiedName;
 use crate::fabric::{FabricError, Message, Response};
 use crate::nvm::ControllerAlloc;
 use crate::nvm::command::CommandDataDirection;
@@ -13,6 +12,7 @@ use holo_common::command::{
     CommandId, Complete, CompletionQueueEntry, CompletionStatus, FabricsStatus, GeneralStatus,
     NvmeCommandStatus, NvmeGenericStatus, RetryDelay, SglDescriptorRaw, SubmissionQueueEntry,
 };
+use holo_common::nqn::NvmeQualifiedName;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Formatter;
 use std::future::poll_fn;
