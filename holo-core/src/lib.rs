@@ -1,6 +1,6 @@
 extern crate self as holo_nvme;
 
-use crate::controller::processing::io::NvmIoNamespace;
+use crate::command::io::NvmIoNamespace;
 use crate::controller::{ConnectedQueue, Controller, ControllerId, processing};
 use anyhow::bail;
 use holo_common::command::{FabricsStatus, GeneralStatus, NamespaceId, NvmeGenericStatus};

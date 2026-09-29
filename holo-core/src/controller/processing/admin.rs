@@ -112,7 +112,8 @@ impl AdminCommandProcessor {
                 };
                 match command_set {
                     holo_common::command::CommandSet::NvmIo => {
-                        let mut rv = Vec::from(super::io::IoIdentifyController::new().as_bytes());
+                        let mut rv =
+                            Vec::from(crate::command::io::IoIdentifyController::new().as_bytes());
                         rv.resize(4096, 0);
                         (CompletionStatus::success(), vec![rv.into_boxed_slice()])
                     }

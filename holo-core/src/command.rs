@@ -5,6 +5,7 @@ pub use admin::log_page::{
 
 pub(super) mod admin;
 pub(super) mod fabrics;
+pub mod io;
 pub(super) mod queue;
 
 /// Indicates command data direction.
