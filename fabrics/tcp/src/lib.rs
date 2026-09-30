@@ -62,6 +62,7 @@ impl FabricManagement for TcpManager {
             return match result {
                 Ok((socket, port)) => {
                     info!("TCP inbound connection from {}", port);
+                    socket.set_nodelay(true)?;
                     let port = Box::new(TcpPort::new(port, socket)) as Box<dyn Port>;
                     Ok(port)
                 }
@@ -1227,7 +1228,10 @@ mod tests {
         .await
         .unwrap();
 
+        host.set_nodelay(true).unwrap();
+
         let t = ctl_listen.accept().await.unwrap();
+        t.0.set_nodelay(true).unwrap();
         let (ctl_stream, ctl_sink) = t.0.into_split();
 
         let port = TcpPort {
