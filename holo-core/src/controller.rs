@@ -1694,6 +1694,7 @@ impl OutboundManager {
 
     /// Submits all completions in the queue to the port.
     async fn run(&self, port: &PortReceiver) {
+        std::future::poll_fn(|cx| self.wait_for_more(cx)).await;
         let p = port.port.read().await;
         while self.run_one(&**p).await {}
     }
@@ -1705,6 +1706,18 @@ impl OutboundManager {
     async fn push(&self, complete: Response) {
         self.futures.lock().await.push_back(complete);
         self.waker.wake();
+    }
+
+    fn wait_for_more(&self, cx: &mut Context<'_>) -> Poll<()> {
+        let Poll::Ready(l) = pin!(self.futures.lock()).poll(cx) else {
+            return Poll::Pending;
+        };
+        if l.len() > 0 {
+            Poll::Ready(())
+        } else {
+            self.waker.register(cx.waker());
+            Poll::Pending
+        }
     }
 }
 
