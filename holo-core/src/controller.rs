@@ -1727,7 +1727,11 @@ impl<'a> Future for TaskManagerFuture<'a> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut t = std::task::ready!(pin!(self.0.tasks.lock()).poll(cx));
         self.0.dirty_wake.register(cx.waker());
-        t.poll_next_unpin(cx)
+        if t.is_empty() {
+            Poll::Pending
+        } else {
+            t.poll_next_unpin(cx)
+        }
     }
 }
 
