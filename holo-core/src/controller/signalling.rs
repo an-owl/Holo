@@ -1,6 +1,6 @@
 //! This module contains types used for messaging between the controller and command queues.
 
-use futures_util::poll;
+use futures_util::{FutureExt, poll};
 use std::collections::BTreeMap;
 use std::pin::{Pin, pin};
 use std::task::{Context, Poll};
@@ -14,8 +14,10 @@ pub(super) fn create_fifo() -> (ControllerFifo, QueueFifo) {
 
     let ctl = ControllerFifo {
         tx: ones,
-        rx: twor,
-        urgent_message: threer,
+        rx_pair: tokio::sync::Mutex::new(RxPair {
+            rx: twor,
+            urgent_message: threer,
+        }),
     };
 
     let queue = QueueFifo {
@@ -33,6 +35,10 @@ pub(super) fn create_fifo() -> (ControllerFifo, QueueFifo) {
 /// received and handled immediately.
 pub(super) struct ControllerFifo {
     tx: UnboundedSender<QueueMessage>,
+    rx_pair: tokio::sync::Mutex<RxPair>,
+}
+
+struct RxPair {
     rx: UnboundedReceiver<ControllerMessage>,
     urgent_message: UnboundedReceiver<ControllerMessage>,
 }
@@ -41,8 +47,10 @@ impl ControllerFifo {
     pub(super) fn unbound() -> Self {
         Self {
             tx: unbounded_channel().0,
-            rx: unbounded_channel().1,
-            urgent_message: unbounded_channel().1,
+            rx_pair: tokio::sync::Mutex::new(RxPair {
+                rx: unbounded_channel().1,
+                urgent_message: unbounded_channel().1,
+            }),
         }
     }
 
@@ -53,21 +61,16 @@ impl ControllerFifo {
         self.tx.send(message)
     }
 
-    /// Attempts to receive a message. Returns `Err(())` if the other sender is closed.
-    ///
-    /// This fn will not block, If there are no messages to receive it will return `Ok(None)`,
-    /// but the task will be woken if a message arrives.
-    pub(super) async fn try_recv(&mut self) -> Result<Option<ControllerMessage>, ()> {
-        match poll!(pin!(self.urgent_message.recv())) {
-            Poll::Ready(Some(msg)) => return Ok(Some(msg)),
-            Poll::Ready(None) => return Err(()),
-            Poll::Pending => {}
-        };
-
-        match poll!(pin!(self.rx.recv())) {
-            Poll::Ready(Some(msg)) => Ok(Some(msg)),
-            Poll::Pending => Ok(None),
-            Poll::Ready(None) => Err(()),
+    /// Retrieves a message from the controller.
+    /// Returns `None` if the sender is closed.
+    pub(super) async fn recv(&self) -> Option<ControllerMessage> {
+        let RxPair {
+            ref mut rx,
+            ref mut urgent_message,
+        } = *self.rx_pair.lock().await;
+        futures_util::select_biased! {
+            msg = urgent_message.recv().fuse() => msg,
+            msg = rx.recv().fuse() => msg,
         }
     }
 }
@@ -197,26 +200,23 @@ mod tests {
 
     #[tokio::test]
     async fn receives_data() {
-        let (mut ctl, mut que) = create_fifo();
+        let (ctl, mut que) = create_fifo();
 
         ctl.send(QueueMessage::Test).unwrap();
         que.try_recv().await.unwrap().unwrap();
 
         que.send(ControllerMessage::Test).unwrap();
-        ctl.try_recv().await.unwrap().unwrap();
+        ctl.recv().await.unwrap();
     }
 
     #[tokio::test]
     async fn receives_urgent_data() {
-        let (mut ctl, mut que) = create_fifo();
+        let (ctl, mut que) = create_fifo();
 
         que.send_urgent_message(ControllerMessage::Test).unwrap();
         que.send(ControllerMessage::Test2).unwrap();
 
-        assert!(matches!(
-            ctl.try_recv().await.unwrap().unwrap(),
-            ControllerMessage::Test
-        ));
+        assert!(matches!(ctl.recv().await.unwrap(), ControllerMessage::Test));
     }
 
     #[tokio::test]

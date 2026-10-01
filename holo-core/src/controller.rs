@@ -526,7 +526,7 @@ pub(super) struct QueueWorker<Q> {
     fabric_state: tokio::sync::Mutex<FabricsCommandEngine>,
     queue: tokio::sync::Mutex<SubmissionQueue>,
     data: tokio::sync::Mutex<BTreeMap<CommandId, Vec<Box<[u8]>>>>,
-    signal: tokio::sync::Mutex<signalling::ControllerFifo>,
+    signal: signalling::ControllerFifo,
     /// Indicates the number of commands that this queue may start.
     /// The controller must allow queues to schedule a count of commands.
     available_commands: atomic::AtomicU16,
@@ -547,7 +547,7 @@ impl QueueWorker<Unbound> {
             fabric_state: tokio::sync::Mutex::new(FabricsCommandEngine::default()),
             queue: tokio::sync::Mutex::new(SubmissionQueue::new(u16::MAX, 0)),
             data: tokio::sync::Mutex::new(BTreeMap::new()),
-            signal: tokio::sync::Mutex::new(signalling::ControllerFifo::unbound()),
+            signal: signalling::ControllerFifo::unbound(),
             available_commands: atomic::AtomicU16::new(0),
             cmd_running: TaskManager::new(),
             outbound_manager: OutboundManager::new(),
@@ -734,7 +734,7 @@ impl QueueWorker<Unbound> {
                                     fabric_state: self.fabric_state,
                                     queue: self.queue,
                                     data: self.data,
-                                    signal: tokio::sync::Mutex::new(ctl),
+                                    signal: ctl,
                                     available_commands: self.available_commands,
                                     cmd_running: self.cmd_running,
                                     outbound_manager: self.outbound_manager,
@@ -822,7 +822,7 @@ impl QueueWorker<Unbound> {
                                         fabric_state: self.fabric_state,
                                         queue: self.queue,
                                         data: self.data,
-                                        signal: tokio::sync::Mutex::new(ctl),
+                                        signal: ctl,
                                         available_commands: self.available_commands,
                                         cmd_running: self.cmd_running,
                                         outbound_manager: OutboundManager::new(),
@@ -993,7 +993,7 @@ impl<Q> QueueWorker<Q> {
             fabric_state: Default::default(),
             queue: tokio::sync::Mutex::new(SubmissionQueue::new(64, 0)),
             data: tokio::sync::Mutex::new(BTreeMap::new()),
-            signal: tokio::sync::Mutex::new(ctl_f),
+            signal: ctl_f,
             available_commands: Default::default(),
             cmd_running: TaskManager::new(),
             outbound_manager: OutboundManager::new(),
@@ -1062,7 +1062,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                         let completion = completion.unwrap();
 
                         trace!("Signalling completion to arbiter");
-                        this.signal.lock().await.send(QueueMessage::CommandComplete(1)).expect("Controller queue closed");
+                        this.signal.send(QueueMessage::CommandComplete(1)).expect("Controller queue closed");
                         let cid = completion.0.cid;
                         trace!("Completed {:?}, queueing completion", cid);
                         this.outbound_manager.push(
@@ -1083,35 +1083,32 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
     }
 
     async fn handle_signal(self: &Arc<Self>) {
-        if let Some(msg) = self
+        let msg = self
             .signal
-            .lock()
+            .recv()
             .await
-            .try_recv()
-            .await
-            .expect("Controller closed fifo unexpectedly")
-        {
-            match msg {
-                // Controller must ensure that this never overflows.
-                ControllerMessage::StartCommands(n) => {
-                    let old = self.available_commands.fetch_add(n, Ordering::Relaxed);
-                    if old.checked_add(n).is_none() {
-                        panic!("Controller command permit overflow");
-                    }
+            .expect("Controller closed fifo unexpectedly");
 
-                    if old == 0 {
-                        debug!("Attempting to start commands from signal");
-                        let mut pos = 0;
-                        while let Some((j, p)) = self.try_start_command(pos).await {
-                            pos = p;
-                            self.cmd_running.push(j).await
-                        }
+        match msg {
+            // Controller must ensure that this never overflows.
+            ControllerMessage::StartCommands(n) => {
+                let old = self.available_commands.fetch_add(n, Ordering::Relaxed);
+                if old.checked_add(n).is_none() {
+                    panic!("Controller command permit overflow");
+                }
+
+                if old == 0 {
+                    debug!("Attempting to start commands from signal");
+                    let mut pos = 0;
+                    while let Some((j, p)) = self.try_start_command(pos).await {
+                        pos = p;
+                        self.cmd_running.push(j).await
                     }
                 }
-                ControllerMessage::Reset => todo!(),
-                #[cfg(test)]
-                ControllerMessage::Test | ControllerMessage::Test2 => unreachable!(),
             }
+            ControllerMessage::Reset => todo!(),
+            #[cfg(test)]
+            ControllerMessage::Test | ControllerMessage::Test2 => unreachable!(),
         }
     }
 
@@ -1279,7 +1276,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
                 try_start = true;
                 // Command is added, so this has increased from `0` to `1`
                 if self.queue.lock().await.len() == 1 {
-                    let Ok(()) = self.signal.lock().await.send(QueueMessage::Idle(false)) else {
+                    let Ok(()) = self.signal.send(QueueMessage::Idle(false)) else {
                         // Fixme?
                         panic!("What? Controller is gone?")
                     };
@@ -2222,16 +2219,10 @@ mod tests {
 
             let mut permit_count = 0;
             for (_, f) in ctl.range_mut(1..17) {
-                match f.try_recv().await.unwrap() {
+                match f.recv().await {
                     Some(ControllerMessage::StartCommands(c @ 4)) => permit_count += c,
                     err => panic!("unexpected {err:?}"),
                 };
-            }
-            for (_, f) in ctl.range_mut(1..33) {
-                match f.try_recv().await {
-                    Ok(None) => {}
-                    e => panic!("unexpected {e:?}"),
-                }
             }
             assert_eq!(permit_count, 64);
 
@@ -2242,7 +2233,7 @@ mod tests {
 
             let mut permit_count = 0;
             for (_, f) in ctl.range_mut(17..33) {
-                match f.try_recv().await.unwrap() {
+                match f.recv().await {
                     Some(ControllerMessage::StartCommands(c @ 4)) => permit_count += c,
                     err => panic!("unexpected {err:?}"),
                 };
@@ -2250,12 +2241,6 @@ mod tests {
 
             for (_, f) in ctl.range_mut(17..33) {
                 f.send(QueueMessage::CommandComplete(4)).unwrap();
-            }
-            for (_, f) in ctl.range_mut(1..33) {
-                match f.try_recv().await {
-                    Ok(None) => {}
-                    e => panic!("unexpected {e:?}"),
-                }
             }
             assert_eq!(permit_count, 64);
         }
