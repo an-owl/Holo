@@ -294,6 +294,7 @@ dependencies = [
  "rand",
  "serde",
  "tempfile",
+ "tinyvec",
  "tokio",
  "toml",
  "tracing",

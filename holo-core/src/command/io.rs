@@ -13,6 +13,8 @@ use zerocopy::{Immutable, IntoBytes, TryFromBytes, Unaligned};
 
 pub const NVM_IO_VERSION: u32 = 0x00010200;
 
+pub mod kv;
+
 #[derive(Clone, Copy, Debug, TryFromBytes, Immutable)]
 #[repr(u8)]
 pub enum NvmCmd {
@@ -548,10 +550,10 @@ pub struct LbaFormat {
 #[repr(u8)]
 #[derive(Debug, Copy, Clone, IntoBytes, Immutable)]
 pub enum RelativePerformance {
-    Best,
-    Better,
-    Good,
-    Degraded,
+    Best = 0,
+    Better = 1,
+    Good = 2,
+    Degraded = 3,
 }
 
 /// I/O Command Set Specific Identify Controller Data Structure
