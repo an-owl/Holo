@@ -67,6 +67,8 @@ impl BogusProcessor {
     }
 }
 
+crate::impl_io_cmd_engine!(BogusProcessor as NvmIoNamespace);
+
 impl super::NvmIoNamespace for BogusProcessor {
     const NAME: &str = "nvm_zero";
 

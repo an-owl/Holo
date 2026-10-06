@@ -1,14 +1,7 @@
-use crate::command::admin::identify::{IdentifyArgs, IdentifyPage};
-use crate::controller::processing::io::IoCommandEngine;
 use bitfield::{bitfield_bitrange, bitfield_fields};
 use bitflags::bitflags;
-use futures_util::FutureExt;
-use futures_util::future::BoxFuture;
-use holo_common::command::{
-    CompletionQueueEntry, CompletionStatus, NoHeadPtr, NvmeGenericStatus, SubmissionQueueEntry,
-};
+use holo_common::command::{CompletionStatus, SubmissionQueueEntry};
 use std::num::{NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64};
-use tracing::{error, info, instrument, trace};
 use zerocopy::{Immutable, IntoBytes, TryFromBytes, Unaligned};
 
 pub const NVM_IO_VERSION: u32 = 0x00010200;
@@ -86,132 +79,140 @@ pub trait NvmIoNamespace: Send + Sync + 'static {
     ) -> impl Future<Output = Vec<crate::command::admin::identify::NsDescriptor>> + Send;
 }
 
-impl<T> IoCommandEngine for T
-where
-    T: NvmIoNamespace,
-{
-    #[instrument(skip_all)]
-    fn run_cmd<'a>(
-        &'a self,
-        sqe: SubmissionQueueEntry,
-        data: Vec<Box<[u8]>>,
-    ) -> BoxFuture<'a, BoxFuture<'static, (CompletionQueueEntry<NoHeadPtr>, Vec<Box<[u8]>>)>> {
-        async move {
-            let Ok(opcode): Result<NvmCmd, _> = zerocopy::try_transmute!(sqe.header.command_opcode)
-            else {
-                error!(
-                    "Io command has invalid opcode {:#X}",
-                    sqe.header.command_opcode
-                );
-                return async move {
-                    (
-                        CompletionQueueEntry::new_no_head(
-                            sqe.header.command_id,
-                            CompletionStatus::new_simple(NvmeGenericStatus::InvalidCommandOpcode),
-                            0u64,
-                        ),
-                        vec![],
+#[macro_export]
+macro_rules! impl_io_cmd_engine {
+    ($typ:ty as NvmIoNamespace) => {
+
+        impl $crate::processing::io::IoCommandEngine for $typ
+        where
+            $typ: $crate::command::io::NvmIoNamespace,
+        {
+            fn run_cmd<'a>(
+                &'a self,
+                sqe: ::holo_common::command::SubmissionQueueEntry,
+                data: ::std::vec::Vec<::std::boxed::Box<[u8]>>,
+            ) -> ::futures_util::future::BoxFuture<'a, ::futures_util::future::BoxFuture<'static, (::holo_common::command::CompletionQueueEntry<::holo_common::command::NoHeadPtr>, ::std::vec::Vec<::std::boxed::Box<[u8]>>)>> {
+                let span = ::tracing::span!(::tracing::Level::INFO, "IoCommandEngine::identify_ns");
+                ::futures_util::FutureExt::boxed(
+                    ::tracing::Instrument::instrument(
+                        async move {
+                            let Ok(opcode): ::std::result::Result::<$crate::command::io::NvmCmd, _> = ::zerocopy::try_transmute!(sqe.header.command_opcode)
+                            else {
+                                ::tracing::error!(
+                                    "Io command has invalid opcode {:#X}",
+                                    sqe.header.command_opcode
+                                );
+                                return futures_util::FutureExt::boxed(async move {
+                                    (
+                                        ::holo_common::command::CompletionQueueEntry::new_no_head(
+                                            sqe.header.command_id,
+                                            ::holo_common::command::CompletionStatus::new_simple(::holo_common::command::NvmeGenericStatus::InvalidCommandOpcode),
+                                            0u64,
+                                        ),
+                                        ::std::vec![],
+                                    )
+                                });
+                            };
+
+                            ::tracing::info!("Attempting to {:?} - NS {:x?}", opcode, sqe.nsid);
+                            match opcode {
+                                $crate::command::io::NvmCmd::Flush => {
+                                    let f = $crate::command::io::NvmIoNamespace::flush(self).await;
+                                    ::futures_util::FutureExt::boxed(::futures_util::FutureExt::map(f, move |s| {
+                                        (
+                                            ::holo_common::command::CompletionQueueEntry::new_no_head(sqe.header.command_id, s, 0u64),
+                                            ::std::vec![],
+                                        )
+                                    }))
+                                }
+
+                                $crate::command::io::NvmCmd::Read => {
+                                    let args = $crate::command::io::NvmIoArgs::from_sqe(&sqe);
+                                    let (pos, len) = $crate::command::io::NvmIoArgs::geom(&sqe);
+
+                                    let f = $crate::command::io::NvmIoNamespace::read(self, pos, len, args).await;
+                                    ::futures_util::FutureExt::boxed( ::futures_util::FutureExt::map(f, move |(s, d)| {
+                                        (
+                                            ::holo_common::command::CompletionQueueEntry::new_no_head(sqe.header.command_id, s, 0u64),
+                                            d,
+                                        )
+                                    }))
+                                }
+
+                                $crate::command::io::NvmCmd::Write => {
+                                    let args = $crate::command::io::NvmIoArgs::from_sqe(&sqe);
+                                    let (pos, len) = $crate::command::io::NvmIoArgs::geom(&sqe);
+
+                                    let f = $crate::command::io::NvmIoNamespace::write(self, pos, len, data, args).await;
+                                    ::futures_util::FutureExt::boxed( ::futures_util::FutureExt::map(f, move |s| {
+                                        (
+                                            ::holo_common::command::CompletionQueueEntry::new_no_head(sqe.header.command_id, s, 0),
+                                            ::std::vec![],
+                                        )
+                                    }))
+                                }
+
+                                _ => ::futures_util::FutureExt::boxed(async move {
+                                    (
+                                        ::holo_common::command::CompletionQueueEntry::new_no_head(
+                                            sqe.header.command_id,
+                                            ::holo_common::command::CompletionStatus::new_simple(::holo_common::command::NvmeGenericStatus::InvalidCommandOpcode),
+                                            0u64,
+                                        ),
+                                        vec![],
+                                    )
+                                }),
+                            }
+                        },
+                        span
                     )
-                }
-                .boxed();
-            };
+                )
+            }
 
-            info!("Attempting to {:?} - NS {:x?}", opcode, sqe.nsid);
-            match opcode {
-                NvmCmd::Flush => {
-                    let f = self.flush().await;
-                    FutureExt::map(f, move |s| {
-                        (
-                            CompletionQueueEntry::new_no_head(sqe.header.command_id, s, 0u64),
-                            vec![],
-                        )
-                    })
-                    .boxed()
-                }
+            fn identify_ns(&self, args: $crate::command::admin::identify::IdentifyArgs) -> ::futures_util::future::BoxFuture<'_, (CompletionStatus, Box<[u8]>)> {
+                let span = ::tracing::span!(::tracing::Level::INFO, "IoCommandEngine::identify_ns");
+                ::futures_util::FutureExt::boxed(
+                    ::tracing::Instrument::instrument(
+                        async move {
+                            let mut v = ::std::vec::Vec::with_capacity(4096);
+                            match args.cns {
+                                $crate::command::admin::identify::IdentifyPage::Namespace => v.extend_from_slice(::zerocopy::IntoBytes::as_bytes(&$crate::command::io::NvmIoNamespace::identify(self).await)),
 
-                NvmCmd::Read => {
-                    let args = NvmIoArgs::from_sqe(&sqe);
-                    let (pos, len) = NvmIoArgs::geom(&sqe);
-
-                    let f = self.read(pos, len, args).await;
-                    FutureExt::map(f, move |(s, d)| {
-                        (
-                            CompletionQueueEntry::new_no_head(sqe.header.command_id, s, 0u64),
-                            d,
-                        )
-                    })
-                    .boxed()
-                }
-
-                NvmCmd::Write => {
-                    let args = NvmIoArgs::from_sqe(&sqe);
-                    let (pos, len) = NvmIoArgs::geom(&sqe);
-
-                    let f = self.write(pos, len, data, args).await;
-                    FutureExt::map(f, move |s| {
-                        (
-                            CompletionQueueEntry::new_no_head(sqe.header.command_id, s, 0),
-                            vec![],
-                        )
-                    })
-                    .boxed()
-                }
-
-                _ => async move {
-                    (
-                        CompletionQueueEntry::new_no_head(
-                            sqe.header.command_id,
-                            CompletionStatus::new_simple(NvmeGenericStatus::InvalidCommandOpcode),
-                            0u64,
-                        ),
-                        vec![],
+                                $crate::command::admin::identify::IdentifyPage::NamespaceDescriptorList => {
+                                    let descriptors = $crate::command::io::NvmIoNamespace::get_descriptors(self).await;
+                                    for d in descriptors {
+                                        ::tracing::trace!("Writing {d:?} into buffer");
+                                        d.push_vec(&mut v);
+                                    }
+                                    ::tracing::trace!("Completing with {} bytes", v.len());
+                                }
+                                $crate::command::admin::identify::IdentifyPage::IoCommandIdentifyNamespace => {
+                                    if args.command_set_id == ::holo_common::command::CommandSet::NvmIo as u8 {
+                                        v.extend_from_slice(::zerocopy::IntoBytes::as_bytes(&$crate::command::io::NvmIoNamespace::cmd_set_id_ns(self)));
+                                    } else {
+                                        return (
+                                            ::holo_common::command::CompletionStatus::new_simple(::holo_common::command::NvmeGenericStatus::InvalidFieldInCommand),
+                                            ::std::vec![].into_boxed_slice(),
+                                        );
+                                    }
+                                }
+                                $crate::command::admin::identify::IdentifyPage::IoCommandIdentifyNsStruct => {
+                                    v.extend_from_slice(::zerocopy::IntoBytes::as_bytes(&$crate::command::io::NvmIoNamespace::cmd_set_ns_struct(self)))
+                                }
+                                e => {
+                                    ::tracing::error!("{e:?} not implemented");
+                                    todo!()
+                                }
+                            }
+                            v.resize(4096, 0);
+                            (::holo_common::command::CompletionStatus::success(), v.into_boxed_slice())
+                        },
+                        span
                     )
-                }
-                .boxed(),
+                )
             }
         }
-        .boxed()
-    }
-
-    #[instrument(skip(self))]
-    fn identify_ns(&self, args: IdentifyArgs) -> BoxFuture<'_, (CompletionStatus, Box<[u8]>)> {
-        use IntoBytes as _;
-        async move {
-            let mut v = Vec::with_capacity(4096);
-            match args.cns {
-                IdentifyPage::Namespace => v.extend_from_slice(self.identify().await.as_bytes()),
-
-                IdentifyPage::NamespaceDescriptorList => {
-                    let descriptors = self.get_descriptors().await;
-                    for d in descriptors {
-                        trace!("Writing {d:?} into buffer");
-                        d.push_vec(&mut v);
-                    }
-                    trace!("Completing with {} bytes", v.len());
-                }
-                IdentifyPage::IoCommandIdentifyNamespace => {
-                    if args.command_set_id == holo_common::command::CommandSet::NvmIo as u8 {
-                        v.extend_from_slice(self.cmd_set_id_ns().as_bytes());
-                    } else {
-                        return (
-                            CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
-                            vec![].into_boxed_slice(),
-                        );
-                    }
-                }
-                IdentifyPage::IoCommandIdentifyNsStruct => {
-                    v.extend_from_slice(self.cmd_set_ns_struct().as_bytes())
-                }
-                e => {
-                    error!("{e:?} not implemented");
-                    todo!()
-                }
-            }
-            v.resize(4096, 0);
-            (CompletionStatus::success(), v.into_boxed_slice())
-        }
-        .boxed()
-    }
+    };
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -220,7 +221,7 @@ pub struct NvmIoArgs {
 }
 
 impl NvmIoArgs {
-    fn from_sqe(sqe: &SubmissionQueueEntry) -> Self {
+    pub fn from_sqe(sqe: &SubmissionQueueEntry) -> Self {
         let dw12 = NvmIoDword12(sqe.dword_10[2]);
 
         NvmIoArgs {
@@ -229,7 +230,7 @@ impl NvmIoArgs {
     }
 
     /// Fetches to operation position and length from the given [SubmissionQueueEntry]
-    fn geom(sqe: &SubmissionQueueEntry) -> (u64, u32) {
+    pub fn geom(sqe: &SubmissionQueueEntry) -> (u64, u32) {
         let len_raw = NvmIoDword12(sqe.dword_10[2]).lba_len() as u16;
         let len = len_raw as u32 + 1;
         let pos_raw = sqe.dword_10[..2].as_bytes().try_into().unwrap();
