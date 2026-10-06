@@ -120,6 +120,8 @@ impl FileIo {
     }
 }
 
+crate::impl_io_cmd_engine!(FileIo as NvmIoNamespace);
+
 impl super::NvmIoNamespace for FileIo {
     const NAME: &'static str = "file";
 
