@@ -94,7 +94,7 @@ macro_rules! impl_io_cmd_engine {
                 sqe: ::holo_common::command::SubmissionQueueEntry,
                 data: ::std::vec::Vec<::std::boxed::Box<[u8]>>,
             ) -> ::futures_util::future::BoxFuture<'a, ::futures_util::future::BoxFuture<'static, (::holo_common::command::CompletionQueueEntry<::holo_common::command::NoHeadPtr>, ::std::vec::Vec<::std::boxed::Box<[u8]>>)>> {
-                let span = ::tracing::span!(::tracing::Level::INFO, "IoCommandEngine::identify_ns");
+                let span = ::tracing::span!(::tracing::Level::INFO, "IoCommandEngine::identify_ns", nsid = ?sqe.nsid);
                 ::futures_util::FutureExt::boxed(
                     ::tracing::Instrument::instrument(
                         async move {
@@ -221,7 +221,7 @@ macro_rules! impl_io_cmd_engine {
             $typ: $crate::command::io::kv::KeyValueNamespace,
         {
             fn run_cmd<'a>(&'a self, sqe: ::holo_common::command::SubmissionQueueEntry, data: ::std::vec::Vec<::std::boxed::Box<[u8]>>) -> ::futures_util::future::BoxFuture<'a, ::futures_util::future::BoxFuture<'static, (::holo_common::command::CompletionQueueEntry<::holo_common::command::NoHeadPtr>, ::std::vec::Vec<::std::boxed::Box<[u8]>>)>> {
-                let span = ::tracing::span!(::tracing::Level::INFO, "IoCommandEngine::run_cmd");
+                let span = ::tracing::span!(::tracing::Level::INFO, "IoCommandEngine::run_cmd", nsid = ?sqe.nsid);
                 ::futures_util::FutureExt::boxed(
                     ::tracing::Instrument::instrument(async move {
                         let Ok(opcode): ::std::result::Result<$crate::command::io::kv::Opcode, _> = ::zerocopy::TryFromBytes::try_read_from_bytes(&[sqe.header.command_opcode]) else {
