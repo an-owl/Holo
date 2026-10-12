@@ -11,6 +11,7 @@ use tracing::instrument;
 pub use crate::command::admin::identify::IdentifyArgs;
 pub use bogus_processor::BogusProcessor;
 pub use file_io::FileIo;
+pub use mem_kv::MemKv;
 
 pub(crate) static LBA_FORMATS: [LbaFormat; 64] = {
     let mut def = [LbaFormat {
@@ -33,6 +34,7 @@ pub(crate) static LBA_FORMATS: [LbaFormat; 64] = {
 
 mod bogus_processor;
 mod file_io;
+mod mem_kv;
 
 pub struct IoCommandProcessor {
     pub(crate) controller: Arc<super::super::Controller>,

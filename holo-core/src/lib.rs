@@ -1,6 +1,7 @@
 extern crate self as holo_nvme;
 
 use crate::command::io::NvmIoNamespace;
+use crate::command::io::kv::KeyValueNamespace;
 use crate::controller::{ConnectedQueue, Controller, ControllerId, processing};
 use anyhow::bail;
 use holo_common::command::{FabricsStatus, GeneralStatus, NamespaceId, NvmeGenericStatus};
@@ -111,6 +112,8 @@ impl Subsystem {
                 }
                 processing::io::FileIo::NAME => processing::io::FileIo::new(&table.to_string())
                     .await
+                    .map(|e| Arc::new(e) as Arc<dyn processing::io::IoCommandEngine>),
+                processing::io::MemKv::NAME => processing::io::MemKv::new(&table.to_string())
                     .map(|e| Arc::new(e) as Arc<dyn processing::io::IoCommandEngine>),
                 e => {
                     warn!("Unknown driver {e}");
