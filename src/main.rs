@@ -44,14 +44,13 @@ impl Options {
             )
             .get_matches();
 
-        let verbose;
-        if matches.get_flag("trace") {
-            verbose = Level::TRACE;
+        let verbose = if matches.get_flag("trace") {
+            Level::TRACE
         } else if matches.get_flag("verbose") {
-            verbose = Level::DEBUG;
+            Level::DEBUG
         } else {
-            verbose = Level::INFO;
-        }
+            Level::INFO
+        };
 
         Self {
             cfg_file: matches
