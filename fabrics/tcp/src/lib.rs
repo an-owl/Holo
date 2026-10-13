@@ -57,9 +57,9 @@ impl FabricManagement for TcpManager {
         async {
             span!(tracing::Level::INFO, "TcpManager::connect");
             let ports = self.ports.read().await;
-            let (result, index) = TcpManagerConnectFuture(&*ports).await;
+            let (result, index) = TcpManagerConnectFuture(&ports).await;
             drop(ports);
-            return match result {
+            match result {
                 Ok((socket, port)) => {
                     info!("TCP inbound connection from {}", port);
                     socket.set_nodelay(true)?;
@@ -75,7 +75,7 @@ impl FabricManagement for TcpManager {
                     );
                     Err(anyhow!(e))
                 }
-            };
+            }
         }
         .boxed()
     }
@@ -90,7 +90,7 @@ impl FabricInit for TcpManager {
         let config: TcpFabricConfig = toml::from_str(&toml.as_table().unwrap().to_string())?;
         info!("Configuring TCP fabric for {}", config.ip);
 
-        let listeners = if config.port.len() == 0 {
+        let listeners = if config.port.is_empty() {
             warn!("No TCP port specified, using default");
             Vec::from([TcpListener::from_std(std::net::TcpListener::bind((
                 config.ip,
@@ -270,6 +270,8 @@ impl TcpPort {
                             self.data_digest_enable
                                 .load(std::sync::atomic::Ordering::Relaxed),
                         );
+                        #[allow(clippy::unnecessary_min_or_max)]
+                        // Clippy assumes PDU_FORMAT_VERSION will always be zero
                         let mut response = pdu::IcResp::new(
                             digest,
                             req.pdu_format_version.min(pdu::PDU_FORMAT_VERSION),
@@ -301,11 +303,7 @@ impl TcpPort {
         }
     }
 
-    async fn send_pdu<'a, H: PduHeader>(
-        &self,
-        header: &mut H,
-        data: &'a [u8],
-    ) -> anyhow::Result<()> {
+    async fn send_pdu<H: PduHeader>(&self, header: &mut H, data: &[u8]) -> anyhow::Result<()> {
         let mut lead_len = header.header().header_len;
         if self
             .header_digest_enable
@@ -318,7 +316,7 @@ impl TcpPort {
 
         self.send_data(&mut [
             IoSlice::new(header.as_bytes()),
-            IoSlice::new(&*pad),
+            IoSlice::new(&pad),
             IoSlice::new(data),
         ])
         .await?;
@@ -362,7 +360,7 @@ impl TcpPort {
             .load(std::sync::atomic::Ordering::Relaxed);
         let pdu = pdu::CapsuleResp::new(hdgst, completion);
         let digest = if hdgst {
-            &crc_fast::crc32_iscsi(&pdu.as_bytes()).to_le_bytes()[..]
+            &crc_fast::crc32_iscsi(pdu.as_bytes()).to_le_bytes()[..]
         } else {
             &[]
         };
@@ -412,7 +410,7 @@ impl TcpPort {
                     break;
                 }
                 count += block.len();
-                xfer.push(DIoSlice::new(&block));
+                xfer.push(DIoSlice::new(block));
             }
             debug!("Sending {count:#x}:({count}) bytes");
             let pad_size = pdu_header.header().data_offset - pdu_header.header().header_len;
@@ -442,7 +440,7 @@ impl TcpPort {
             };
 
             xfer[HEADER_VEC_INDEX] = DIoSlice::new(pdu_header.as_bytes());
-            xfer[HEADER_DIGEST_VEC_INDEX] = DIoSlice::new(&hdgst);
+            xfer[HEADER_DIGEST_VEC_INDEX] = DIoSlice::new(hdgst);
             xfer[PAD_VEC_INDEX] = DIoSlice::new(&pad[..pad_size as usize]);
             xfer.push(DIoSlice::new(ddgst));
 
@@ -553,6 +551,8 @@ impl Port for TcpPort {
                     }
                 }
 
+                #[allow(clippy::wildcard_in_or_patterns)]
+                // KdReq is _explicitly_ not currently handled, but should be in the future.
                 match pdu.header() {
                     Ok(Header::H2cTermReq(term_req)) => {
                         let err = term_req.get_error();
@@ -896,8 +896,8 @@ impl PduReceiver {
 
         let (hdgst, ddgst) = header.pdu_type.digest(&header.flags);
         (
-            hdgst.then(|| self.header_digest),
-            ddgst.then(|| self.data_digest),
+            hdgst.then_some(self.header_digest),
+            ddgst.then_some(self.data_digest),
         )
     }
 
@@ -1132,8 +1132,7 @@ impl StagedData {
         // Ensure that IS_LAST is correct
         let should_be_last = {
             let is_full_request = (self.received_len as usize + pdu.data.len())
-                % Self::DATA_REQUEST_LEN as usize
-                == 0;
+                .is_multiple_of(Self::DATA_REQUEST_LEN as usize);
             let is_truncated_request =
                 (self.received_len as usize + pdu.data.len()) == self.total_len as usize;
             is_truncated_request | is_full_request
@@ -1270,7 +1269,7 @@ mod tests {
         ))
         .await
         .unwrap();
-        socket
+        let _ = socket
             .write(include_bytes!("../../../tests/packets/tcp-pdu/icreq"))
             .await
             .unwrap();
@@ -1281,11 +1280,12 @@ mod tests {
     async fn rx_command() {
         let (port, mut host) = get_test_ports().await;
 
-        host.write(include_bytes!(
-            "../../../tests/packets/tcp-pdu/connect-full"
-        ))
-        .await
-        .unwrap();
+        let _ = host
+            .write(include_bytes!(
+                "../../../tests/packets/tcp-pdu/connect-full"
+            ))
+            .await
+            .unwrap();
 
         let Message::Capsule {
             command,
@@ -1309,11 +1309,12 @@ mod tests {
     async fn rx_command_no_data() {
         let (port, mut host) = get_test_ports().await;
 
-        host.write(include_bytes!(
-            "../../../tests/packets/tcp-pdu/command-no-data"
-        ))
-        .await
-        .unwrap();
+        let _ = host
+            .write(include_bytes!(
+                "../../../tests/packets/tcp-pdu/command-no-data"
+            ))
+            .await
+            .unwrap();
         let message = port.receive().await.unwrap();
 
         match message {
@@ -1343,7 +1344,7 @@ mod tests {
         .unwrap();
 
         let mut buffer = vec![0; 61];
-        host.read(&mut buffer).await.unwrap();
+        let _ = host.read(&mut buffer).await.unwrap();
 
         assert_eq!(
             buffer,
@@ -1392,11 +1393,12 @@ mod tests {
         let (stream, _) = ctl_listen.accept().await.unwrap();
         let port = TcpPort::new(ctl_listen.local_addr().unwrap(), stream);
 
-        host.write(include_bytes!(
-            "../../../tests/packets/tcp-pdu/bad/icreq-bad-id"
-        ))
-        .await
-        .unwrap();
+        let _ = host
+            .write(include_bytes!(
+                "../../../tests/packets/tcp-pdu/bad/icreq-bad-id"
+            ))
+            .await
+            .unwrap();
 
         let e = port.fabric_connect().await.unwrap_err();
         let sh = e.downcast::<ShutdownPackage>().unwrap();
@@ -1414,18 +1416,17 @@ mod tests {
 
         let fork = tokio::spawn(async move {
             let mut term_req_raw = [0u8; 24];
-            host.read(&mut term_req_raw).await.unwrap();
+            let _ = host.read(&mut term_req_raw).await.unwrap();
 
             let t: pdu::C2HTermReq = zerocopy::try_transmute!(term_req_raw).unwrap();
 
             assert_eq!(t.get_error(), BigErrorStatus::InvalidPduHeaderField(0));
             let mut bad_pdu = [0u8; 128];
-            host.read(&mut bad_pdu).await.unwrap(); // Don't check validity, it's not valid
+            let _ = host.read(&mut bad_pdu).await.unwrap(); // Don't check validity, it's not valid
 
             let mut bucket = [0u8; 1];
-            match host.read(&mut bucket).await {
-                Ok(1) => panic!("Port didnt close"),
-                _ => {} // Might return err, might return EOF, both are valid
+            if let Ok(1) = host.read(&mut bucket).await {
+                panic!("Port didnt close")
             }
 
             drop(host)
@@ -1452,13 +1453,13 @@ mod tests {
 
         let fork = tokio::spawn(async move {
             let mut term_req_raw = [0u8; 24];
-            host.read(&mut term_req_raw).await.unwrap();
+            let _ = host.read(&mut term_req_raw).await.unwrap();
 
             let t: pdu::C2HTermReq = zerocopy::try_transmute!(term_req_raw).unwrap();
 
             assert_eq!(t.get_error(), BigErrorStatus::InvalidPduHeaderField(0));
             let mut bad_pdu = [0u8; 128];
-            host.read(&mut bad_pdu).await.unwrap(); // Don't check validity, it's not valid
+            let _ = host.read(&mut bad_pdu).await.unwrap(); // Don't check validity, it's not valid
             drop(host)
         });
 
@@ -1505,7 +1506,7 @@ mod tests {
                     command_id: 1,
                 }) => {
                     for i in data {
-                        v.extend_from_slice(&*i);
+                        v.extend_from_slice(&i);
                     }
                 }
                 e => panic!("Unexpected message {:?}", e),
@@ -1516,15 +1517,15 @@ mod tests {
 
         let mut r2t = [0u8; pdu::R2T_LEN];
 
-        host.read(&mut r2t).await.unwrap();
+        let _ = host.read(&mut r2t).await.unwrap();
         assert_eq!(r2t[0], PDUType::R2T as u8);
 
         h2c_data_header.data_offset = 0;
         h2c_data_header.data_length = REQ_BYTES as u32;
 
-        host.write(h2c_data_header.as_bytes()).await.unwrap();
+        let _ = host.write(h2c_data_header.as_bytes()).await.unwrap();
         let out_buff = vec![0u8; REQ_BYTES];
-        host.write(&out_buff).await.unwrap();
+        let _ = host.write(&out_buff).await.unwrap();
 
         ctl_task.await.unwrap();
     }
@@ -1561,7 +1562,7 @@ mod tests {
                     command_id: 1,
                 }) => {
                     for i in data {
-                        v.extend_from_slice(&*i);
+                        v.extend_from_slice(&i);
                     }
                 }
                 e => panic!("Unexpected message {:?}", e),
@@ -1572,7 +1573,7 @@ mod tests {
 
         for pos in (0..(REQ_BYTES as u32)).step_by(StagedData::DATA_REQUEST_LEN as usize) {
             let mut v = vec![0u8; pdu::R2T_LEN];
-            host.read(&mut v).await.unwrap();
+            let _ = host.read(&mut v).await.unwrap();
             r2t_expected.data_offset = pos;
             r2t_expected.requested_data_len = REQ_BYTES as u32 / 2;
             assert_eq!(r2t_expected.as_bytes(), v.as_slice());
@@ -1580,9 +1581,9 @@ mod tests {
             h2c_data_header.data_offset = pos;
             h2c_data_header.data_length = REQ_BYTES as u32 / 2;
 
-            host.write(h2c_data_header.as_bytes()).await.unwrap();
+            let _ = host.write(h2c_data_header.as_bytes()).await.unwrap();
             let out_buff = vec![0u8; REQ_BYTES / 2];
-            host.write(&out_buff).await.unwrap();
+            let _ = host.write(&out_buff).await.unwrap();
         }
 
         ctl_task.await.unwrap();
@@ -1618,7 +1619,7 @@ mod tests {
                         command_id: 1,
                     }) => {
                         for i in data {
-                            v.extend_from_slice(&*i);
+                            v.extend_from_slice(&i);
                         }
                     }
                     Ok(m) => panic!("Unexpected message {m:?}"),
@@ -1632,7 +1633,7 @@ mod tests {
         for _ in 0..TRIES {
             for pos in (0..(REQ_BYTES as u32)).step_by(StagedData::DATA_REQUEST_LEN as usize) {
                 let mut v = vec![0u8; pdu::R2T_LEN];
-                host.read(&mut v).await.unwrap();
+                let _ = host.read(&mut v).await.unwrap();
                 assert_eq!(v[0], PDUType::R2T as u8);
                 let r2t: &ReadyToTransfer =
                     zerocopy::TryFromBytes::try_ref_from_bytes(v.as_slice()).unwrap();
@@ -1679,7 +1680,7 @@ mod tests {
                     command_id: 1,
                 }) => {
                     for i in data {
-                        v.extend_from_slice(&*i);
+                        v.extend_from_slice(&i);
                     }
                 }
                 e => panic!("Unexpected message {:?}", e),
@@ -1698,8 +1699,8 @@ mod tests {
             h2c_data_header.data_offset = i as u32;
             h2c_data_header.data_length = (REQ_BYTES / SPLIT) as u32;
 
-            host.write(h2c_data_header.as_bytes()).await.unwrap();
-            host.write(v.as_slice()).await.unwrap();
+            let _ = host.write(h2c_data_header.as_bytes()).await.unwrap();
+            let _ = host.write(v.as_slice()).await.unwrap();
         }
 
         ctl_task.await.unwrap();
@@ -1737,7 +1738,7 @@ mod tests {
                     command_id: 1,
                 }) => {
                     for i in data {
-                        v.extend_from_slice(&*i);
+                        v.extend_from_slice(&i);
                     }
                 }
                 e => panic!("Unexpected message {:?}", e),
@@ -1755,7 +1756,7 @@ mod tests {
         h2c_data_header.data_length = REQ_BYTES as u32;
         timeout!(host.write(h2c_data_header.as_bytes())).unwrap();
         let out = [0; REQ_BYTES];
-        host.write(&out).await.unwrap();
+        let _ = host.write(&out).await.unwrap();
 
         ctl_task.await.unwrap();
     }
