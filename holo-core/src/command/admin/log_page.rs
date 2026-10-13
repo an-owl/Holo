@@ -53,7 +53,7 @@ impl LogPageArgs {
         let log_page_raw = sqe.dword_10[0].to_le_bytes()[0];
         let log_page = zerocopy::try_transmute!(log_page_raw).map_err(|_| 40u64)?;
 
-        let rae = sqe.dword_10[0].to_le_bytes()[1] | (1 << 7) != 0;
+        let rae = sqe.dword_10[0].to_le_bytes()[1] & (1 << 7) != 0;
         let num_dwords =
             u32::from_le_bytes(sqe.dword_10[0..2].as_bytes()[2..6].try_into().unwrap());
         let page_param = sqe.dword_10[0].to_le_bytes()[1] | 0x7f;
