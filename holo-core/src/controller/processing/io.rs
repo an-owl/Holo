@@ -70,12 +70,11 @@ impl super::CommandProcessor for IoCommandProcessor {
     }
 }
 
+type BoxedCommand<'a> =
+    BoxFuture<'a, BoxFuture<'static, (CompletionQueueEntry<NoHeadPtr>, Vec<Box<[u8]>>)>>;
+
 pub trait IoCommandEngine: Send + Sync + 'static {
-    fn run_cmd<'a>(
-        &'a self,
-        sqe: SubmissionQueueEntry,
-        data: Vec<Box<[u8]>>,
-    ) -> BoxFuture<'a, BoxFuture<'static, (CompletionQueueEntry<NoHeadPtr>, Vec<Box<[u8]>>)>>;
+    fn run_cmd<'a>(&'a self, sqe: SubmissionQueueEntry, data: Vec<Box<[u8]>>) -> BoxedCommand<'a>;
 
     fn identify_ns(&self, args: IdentifyArgs) -> BoxFuture<'_, (CompletionStatus, Box<[u8]>)>;
 }

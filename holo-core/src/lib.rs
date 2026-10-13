@@ -58,11 +58,8 @@ impl Subsystem {
             for i in self.fabric.iter() {
                 if let std::task::Poll::Ready(state) = futures_util::poll!(i.connect()) {
                     yeid = false;
-                    match state {
-                        Ok(port) => {
-                            tokio::spawn(self.clone().run_queue(port));
-                        }
-                        Err(_) => {}
+                    if let Ok(port) = state {
+                        tokio::spawn(self.clone().run_queue(port));
                     }
                 }
             }
@@ -368,13 +365,12 @@ mod tests {
     impl Port for MessageOnlyPort {
         fn receive(&self) -> BoxFuture<'_, anyhow::Result<Message>> {
             async move {
-                Ok(self
-                    .queue
+                self.queue
                     .lock()
                     .await
                     .recv()
                     .await
-                    .ok_or(anyhow::format_err!("Port closed"))?)
+                    .ok_or(anyhow::format_err!("Port closed"))
             }
             .boxed()
         }

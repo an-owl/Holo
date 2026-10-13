@@ -825,8 +825,8 @@ impl From<Unaligned128> for u128 {
 #[derive(Copy, Clone, Debug, IntoBytes, Immutable)]
 enum DiscoveryControllerType {
     DiscoveryTypeNotReported = 0,
-    DDC = 1,
-    DCD = 2,
+    Ddc = 1,
+    Dcd = 2,
 }
 
 #[repr(u8)]

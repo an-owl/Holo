@@ -85,7 +85,7 @@ impl Feature for HostBehaviourSupport {
 
         // RustRover is throwing an erroneous error here.
         // Apparently `bool` doesnt implement `Immutable`
-        match zerocopy::IntoBytes::as_bytes(&mut self)
+        match zerocopy::IntoBytes::as_bytes(&self)
             .iter()
             .find(|&&b| b != 0)
         {
@@ -112,10 +112,10 @@ bitflags! {
 pub(crate) trait Feature: Sized + IntoBytes + Immutable {
     fn is_sane(&self) -> bool;
 
-    fn try_close(mut self) -> Result<(), ()> {
+    fn try_close(self) -> Result<(), ()> {
         // RustRover is throwing an erroneous error here.
         // Apparently `bool` doesnt implement `Immutable`
-        match zerocopy::IntoBytes::as_bytes(&mut self)
+        match zerocopy::IntoBytes::as_bytes(&self)
             .iter()
             .find(|&&b| b != 0)
         {

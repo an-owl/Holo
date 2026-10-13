@@ -49,10 +49,13 @@ impl BogusProcessor {
         })
     }
 
+    #[allow(clippy::needless_lifetimes)]
+    // These are load bearing
     async fn write_inner<'a, 'b>(&'a self) -> impl Future<Output = CompletionStatus> + 'b {
         async { CompletionStatus::success() }
     }
 
+    #[allow(clippy::needless_lifetimes)]
     async fn read_inner<'a, 'b>(
         &'a self,
         len: u32,

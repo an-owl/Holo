@@ -446,7 +446,7 @@ pub mod constants {
     pub const PMRCAP: u32 = 0x0E00;
     pub const PMRCTL: u32 = 0x0F004;
     pub const PMRSTS: u32 = 0x0E08;
-    pub const PMREBS: u32 = 0x0E0c;
+    pub const PMREBS: u32 = 0x0E0C;
     pub const PMRSWTP: u32 = 0x0E10;
     pub const PMRMSCL: u32 = 0x0E14;
     pub const PMRMSCU: u32 = 0x0E18;
@@ -455,6 +455,8 @@ pub mod constants {
     pub const CONTROLLER_TIMEOUT: u8 = u8::MAX;
     pub const PAGE_SIZE_MIN: u32 = 4096;
     pub const PAGE_SIZE_MAX: u32 = PAGE_SIZE_MIN;
+
+    #[allow(clippy::unusual_byte_groupings)]
     pub const NVME_VERSION: u32 = 0x2_0003_00;
 
     // Command set supported values

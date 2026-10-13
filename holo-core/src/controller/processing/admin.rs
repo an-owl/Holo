@@ -477,7 +477,7 @@ pub(super) async fn set_features(
 
             // 65_535 is max number of queues defined in the NVMe 2.3 spec
             // Ensures that neither value is above the max
-            if completion.max(submission) >= 65_535 {
+            if completion.max(submission) == 65_535 {
                 return (
                     CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
                     0,

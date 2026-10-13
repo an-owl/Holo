@@ -176,7 +176,10 @@ impl super::NvmIoNamespace for FileIo {
                 let mut v = Vec::with_capacity(read_len as usize);
                 // SAFETY: u8 has not invalid invariants & the capacity is set to `bs*len`
                 // I'm not sure whether an underflow requires the underflow bytes to be zeroed.
-                unsafe { v.set_len(read_len as usize) };
+                #[allow(clippy::uninit_vec)]
+                unsafe {
+                    v.set_len(read_len as usize)
+                };
 
                 // todo: Change to `read_at()` where possible.
                 let rc = match l.read(&mut v).await {

@@ -27,7 +27,7 @@ impl FabricsCommand {
             return None;
         }
         let Ok((opcode, _)): Result<(FabricOpcode, _), _> =
-            TryFromBytes::try_read_from_prefix(&cmd.nsid.as_bytes())
+            TryFromBytes::try_read_from_prefix(cmd.nsid.as_bytes())
         else {
             trace!("Not a fabrics command");
             return None;
@@ -88,7 +88,7 @@ pub enum FabricOpcode {
     /// ## Errors
     ///
     /// - If this command is sent to a submission queue that is already connected then this command
-    /// shall return [super::FabricsStatus::ControllerBusy]
+    ///   shall return [super::FabricsStatus::ControllerBusy]
     ///
     /// The controller shall return [super::FabricsStatus::ConnectInvalidParameters] if
     ///
@@ -151,7 +151,7 @@ impl FabricsCommandEngine {
                 };
 
                 let Ok(data): Result<&mut ConnectData, _> =
-                    TryFromBytes::try_mut_from_bytes(&mut *cmd_data)
+                    TryFromBytes::try_mut_from_bytes(&mut cmd_data)
                 else {
                     return FabricsCommandResult::Complete(CompletionQueueEntry::new_no_head(
                         cmd.cid,
@@ -228,7 +228,7 @@ impl FabricsCommandEngine {
 pub(crate) enum FabricsCommandResult {
     /// Indicates the engine received a connect command, and passed the parameters to the subsystem.
     /// * If the `1.cid` field is [ControllerId::DYN_ALLOC_CTL] or [ControllerId::STATIC_AUTO_CTL]
-    /// then the subsystem must allocate a controller to the port.
+    ///   then the subsystem must allocate a controller to the port.
     /// * Otherwise the subsystem must pass this enum to the controller indicated in `1.cid`.
     ///
     /// If the `0.qid` is `0` then the controller must store both host and subsys NQNs, HostID.

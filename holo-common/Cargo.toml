@@ -8,3 +8,9 @@ version.workspace = true
 bitfield = { workspace = true }
 tracing = { workspace = true }
 zerocopy = { workspace = true }
+
+[lints.clippy]
+# There are a lot of inconsistent units, or BCD fields where grouping clears up the units.
+inconsistent_digit_grouping = "allow"
+# I often use Result<_,()> where an error *should* be unreachable, or where the error is private and obvious.
+result_unit_err = "allow"

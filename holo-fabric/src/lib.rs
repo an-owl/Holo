@@ -44,7 +44,7 @@ pub trait Port: Send + Sync {
     ///
     /// - [FabricError::HostShutdown]\: `disconnect()` should be called with `Box::new(())` as `error`
     /// - [FabricError::IsShutdown]\: `disconnect()` should not be called.
-    /// This indicates that the fabric has already been shutdown and no further action should be taken.
+    ///   This indicates that the fabric has already been shutdown and no further action should be taken.
     /// - [FabricError::Shutdown]\: `disconnect()` should be called with the provided [PortError].
     /// - [FabricError::DataError]\: `disconnect()` should not be called, this indicates a "transient data error".
     ///

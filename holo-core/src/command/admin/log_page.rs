@@ -191,7 +191,7 @@ pub(crate) fn get_supported_commands(
     // todo: This can be optimised away.
     output.resize(log_page_args.len_bytes(), 0);
 
-    return Ok(output.into_boxed_slice());
+    Ok(output.into_boxed_slice())
 }
 
 #[repr(transparent)]

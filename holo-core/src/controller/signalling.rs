@@ -172,7 +172,7 @@ impl<'a> futures_util::stream::Stream for SignalManager<'a> {
     type Item = (u16, Option<QueueMessage>);
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if self.map.len() == 0 {
+        if self.map.is_empty() {
             return Poll::Ready(None);
         }
 

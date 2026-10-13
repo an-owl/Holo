@@ -173,6 +173,8 @@ impl SglDescriptorRaw {
     }
 
     /// Indicates the length of the block. This value may be `0`, to indicate not data to be transferred.
+    #[allow(clippy::len_without_is_empty)]
+    // SGL's describe a length not a capacity, and so cannot be "empty"
     pub fn len(&self) -> u32 {
         self.length
     }

@@ -26,7 +26,7 @@ impl NvmeQualifiedName {
     #[instrument]
     pub fn new(raw: &[u8; 256]) -> Option<NvmeQualifiedName> {
         // todo: Check that the ID is actually a valid one.
-        let str = CStr::from_bytes_until_nul(&*raw).ok()?;
+        let str = CStr::from_bytes_until_nul(raw).ok()?;
         if str.count_bytes() > Self::NQN_LEN {
             error!("NQN length exceeds allowed length");
             return None;
@@ -44,6 +44,8 @@ impl NvmeQualifiedName {
         NvmeQualifiedName([0; 256])
     }
 
+    #[allow(clippy::len_without_is_empty)]
+    // An empty NQN is not valid.
     pub fn len(&self) -> usize {
         let Some(len) = self.0.iter().position(|c| b'\0' == *c) else {
             unreachable!()

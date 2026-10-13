@@ -420,8 +420,8 @@ impl FormattedSize {
     ///
     /// - `format` indicates the format type that is used.
     /// - `meta_as_extension` indicates that metadata is transferred as an extenstion to LBA data,
-    /// and that it cannot be sent using the medata pointer. This is not applicable when metadata
-    /// is not transferred.
+    ///   and that it cannot be sent using the medata pointer. This is not applicable when metadata
+    ///   is not transferred.
     ///
     // This definition seems to conflict with MetadataCapabilities
     ///
@@ -486,8 +486,8 @@ impl E2ESettings {
     ///
     /// - `typ` indicates the protection information type. `0` indicates that protection information is not enabled.
     /// - `protect_first` indicates whether the protection information is in the first bytes.
-    /// When set to `false` indicates that protection information is in the last bytes.
-    /// This value is ignored when protection information is disabled.
+    ///   When set to `false` indicates that protection information is in the last bytes.
+    ///   This value is ignored when protection information is disabled.
     const fn new(typ: u8, protect_first: bool) -> Self {
         assert!(typ < 4);
 
@@ -594,6 +594,12 @@ impl IoIdentifyController {
     }
 }
 
+impl Default for IoIdentifyController {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Immutable, IntoBytes)]
 pub struct PerKeyIo(u8);
 
@@ -652,6 +658,12 @@ impl IoIdentifyNs {
             lba_placement_format_shard_size: None,
             tracked_lba_allocation_granularity: None,
         }
+    }
+}
+
+impl Default for IoIdentifyNs {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

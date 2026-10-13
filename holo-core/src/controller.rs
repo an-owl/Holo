@@ -33,6 +33,8 @@ mod signalling;
 
 const PARALLEL_COMMANDS: u16 = 64;
 
+type ActiveCommand = JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>;
+
 pub(super) struct Controller {
     id: ControllerId,
     arbiter_running: atomic::AtomicBool,
@@ -982,7 +984,7 @@ impl<Q> QueueWorker<Q> {
         let (ctl_f, que) = signalling::create_fifo();
         let mut f = Box::pin(ctl.io_queue.insert_queue(qid.get(), que));
         let mut cx = Context::from_waker(std::task::Waker::noop());
-        while let Poll::Pending = f.as_mut().poll(&mut cx) {}
+        while f.as_mut().poll(&mut cx).is_pending() {}
 
         Self {
             port: PortReceiver::new(Box::new(port)),
@@ -1310,13 +1312,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
     ///
     /// When no commands can be executed then this fn will yield it's available commands.
     #[instrument(skip(self))]
-    async fn try_start_command(
-        self: &Arc<Self>,
-        at: usize,
-    ) -> Option<(
-        JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>,
-        usize,
-    )> {
+    async fn try_start_command(self: &Arc<Self>, at: usize) -> Option<(ActiveCommand, usize)> {
         // todo: Change this to a memory quota
         // Otherwise this will absolutely run out of memory on request.
         const FETCH_DATA_POS: usize = 64;
@@ -1423,7 +1419,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
         head: u16,
         cmd: SubmissionQueueEntry,
         data: Vec<Box<[u8]>>,
-    ) -> Option<JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>> {
+    ) -> Option<ActiveCommand> {
         let t = Q::get_cmd_processor(self);
         Some(tokio::spawn(async move {
             t.run(cmd, data)
@@ -1622,9 +1618,7 @@ impl<Q: Bound + 'static> QueueWorker<Q> {
 }
 
 struct TaskManager {
-    tasks: tokio::sync::Mutex<
-        FuturesUnordered<JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>>,
-    >,
+    tasks: tokio::sync::Mutex<FuturesUnordered<ActiveCommand>>,
     dirty_wake: futures_util::task::AtomicWaker,
 }
 
@@ -1636,7 +1630,7 @@ impl TaskManager {
         }
     }
 
-    async fn push(&self, task: JoinHandle<(CompletionQueueEntry<Complete>, Vec<Box<[u8]>>)>) {
+    async fn push(&self, task: ActiveCommand) {
         self.tasks.lock().await.push(task);
         self.dirty_wake.wake();
     }
@@ -1709,7 +1703,7 @@ impl OutboundManager {
         let Poll::Ready(l) = pin!(self.futures.lock()).poll(cx) else {
             return Poll::Pending;
         };
-        if l.len() > 0 {
+        if !l.is_empty() {
             Poll::Ready(())
         } else {
             self.waker.register(cx.waker());
@@ -2189,7 +2183,7 @@ mod tests {
             ctl.insert(i, ctl_f);
         }
 
-        for (_, f) in ctl.iter_mut() {
+        for f in ctl.values_mut() {
             f.send(QueueMessage::Idle(true)).unwrap();
         }
 
