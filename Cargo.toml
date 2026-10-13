@@ -1,6 +1,5 @@
 [workspace]
 members = ["holo-common", "holo-core", "holo-macros", "holo-fabric", "fabrics/tcp"]
-default-members = ["holo-core", "holo-common"]
 
 [workspace.package]
 version = "0.1.0"
