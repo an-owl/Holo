@@ -106,7 +106,7 @@ impl super::NvmIoNamespace for BogusProcessor {
     }
 
     async fn identify(&self) -> NvmIdentifyNs {
-        let cap = if self.indicated_capacity != self.indicated_capacity {
+        let cap = if self.indicated_len != self.indicated_capacity {
             super::NsFeatures::THIN_PROVISIONING
         } else {
             super::NsFeatures::empty()
