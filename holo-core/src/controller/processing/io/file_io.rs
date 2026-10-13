@@ -126,202 +126,189 @@ impl super::NvmIoNamespace for FileIo {
     const NAME: &'static str = "file";
 
     #[instrument(level = "debug", skip(self))]
-    fn flush(
-        &self,
-    ) -> impl Future<Output = impl Future<Output = CompletionStatus> + Send + 'static> + Send {
+    async fn flush(&self) -> impl Future<Output = CompletionStatus> + Send + 'static {
+        let mut l = self.file.clone().write_owned().await;
         async move {
-            let mut l = self.file.clone().write_owned().await;
-            async move {
-                match Self::flush_inner(&mut l).await {
-                    Ok(_) => CompletionStatus::success(),
-                    Err(e) => e,
-                }
+            match Self::flush_inner(&mut l).await {
+                Ok(_) => CompletionStatus::success(),
+                Err(e) => e,
             }
         }
     }
 
-    fn read(
+    async fn read(
         &self,
         offset: u64,
         len: u32,
         profile: NvmIoArgs,
-    ) -> impl Future<
-        Output = impl Future<Output = (CompletionStatus, Vec<Box<[u8]>>)> + Send + 'static,
-    > + Send {
+    ) -> impl Future<Output = (CompletionStatus, Vec<Box<[u8]>>)> + Send + 'static {
         let bs = self.bs;
 
         let read_len = len as u64 * bs;
         let lba_len = self.len_lba;
+
+        let span = span!(tracing::Level::DEBUG, "`FileIo::read()`",file = %self.path.display(), offset, len, profile = ?profile);
+        let locked = self.file.clone().write_owned();
         async move {
-            let span = span!(tracing::Level::DEBUG, "`FileIo::read()`",file = %self.path.display(), offset, len, profile = ?profile);
-            let locked = self.file.clone().write_owned();
-            async move {
-                debug!("Read");
-                let mut l = locked.await;
+            debug!("Read");
+            let mut l = locked.await;
 
-                // Do data size checks
-                if offset + len as u64 > lba_len {
-                    return (
-                        CompletionStatus::new_simple(NvmeGenericStatus::LbaOutOfRange),
-                        vec![],
-                    );
-                };
-                trace!("Passed sanity checks");
+            // Do data size checks
+            if offset + len as u64 > lba_len {
+                return (
+                    CompletionStatus::new_simple(NvmeGenericStatus::LbaOutOfRange),
+                    vec![],
+                );
+            };
+            trace!("Passed sanity checks");
 
-                let start_pos = bs * offset;
-                match Self::seek_file(&mut l, start_pos).await {
+            let start_pos = bs * offset;
+            match Self::seek_file(&mut l, start_pos).await {
+                Ok(()) => {}
+                Err(e) => return (e, vec![]),
+            }
+            let mut v = Vec::with_capacity(read_len as usize);
+            // SAFETY: u8 has not invalid invariants & the capacity is set to `bs*len`
+            // I'm not sure whether an underflow requires the underflow bytes to be zeroed.
+            #[allow(clippy::uninit_vec)]
+            unsafe {
+                v.set_len(read_len as usize)
+            };
+
+            // todo: Change to `read_at()` where possible.
+            let rc = match l.read(&mut v).await {
+                Ok(n) => {
+                    debug!("Read {n:#x} bytes");
+                    (CompletionStatus::success(), vec![v.into_boxed_slice()])
+                }
+                Err(e) => {
+                    return match e.kind() {
+                        ErrorKind::Interrupted => {
+                            debug!("Interrupted");
+                            (
+                                CompletionStatus::new(
+                                    NvmeGenericStatus::CommandInterrupted,
+                                    false,
+                                    Some(RetryDelay::Now),
+                                ),
+                                vec![],
+                            )
+                        }
+                        e => {
+                            error!("Unhandled error: {e}");
+                            (
+                                CompletionStatus::new_simple(
+                                    NvmeGenericStatus::InternalDeviceError,
+                                ),
+                                vec![],
+                            )
+                        }
+                    };
+                }
+            };
+            if profile.fua {
+                trace!("FUA sync");
+                match Self::flush_inner(&mut l).await {
                     Ok(()) => {}
                     Err(e) => return (e, vec![]),
                 }
-                let mut v = Vec::with_capacity(read_len as usize);
-                // SAFETY: u8 has not invalid invariants & the capacity is set to `bs*len`
-                // I'm not sure whether an underflow requires the underflow bytes to be zeroed.
-                #[allow(clippy::uninit_vec)]
-                unsafe {
-                    v.set_len(read_len as usize)
-                };
-
-                // todo: Change to `read_at()` where possible.
-                let rc = match l.read(&mut v).await {
-                    Ok(n) => {
-                        debug!("Read {n:#x} bytes");
-                        (CompletionStatus::success(), vec![v.into_boxed_slice()])
-                    }
-                    Err(e) => {
-                        return match e.kind() {
-                            ErrorKind::Interrupted => {
-                                debug!("Interrupted");
-                                (
-                                    CompletionStatus::new(
-                                        NvmeGenericStatus::CommandInterrupted,
-                                        false,
-                                        Some(RetryDelay::Now),
-                                    ),
-                                    vec![],
-                                )
-                            }
-                            e => {
-                                error!("Unhandled error: {e}");
-                                (
-                                    CompletionStatus::new_simple(
-                                        NvmeGenericStatus::InternalDeviceError,
-                                    ),
-                                    vec![],
-                                )
-                            }
-                        };
-                    }
-                };
-                if profile.fua {
-                    trace!("FUA sync");
-                    match Self::flush_inner(&mut l).await {
-                        Ok(()) => {}
-                        Err(e) => return (e, vec![]),
-                    }
-                }
-                rc
             }
-            .instrument(span)
+            rc
         }
+        .instrument(span)
     }
 
-    fn write(
+    async fn write(
         &self,
         offset: u64,
         len: u32,
         data: Vec<Box<[u8]>>,
         profile: NvmIoArgs,
-    ) -> impl Future<Output = impl Future<Output = CompletionStatus> + Send + 'static> + Send {
+    ) -> impl Future<Output = CompletionStatus> + Send + 'static {
         let bs = self.bs;
         let self_len = self.len_lba;
         let start_pos = offset * self.bs;
 
+        let span = span!(tracing::Level::DEBUG, "`FileIo::write()`",file = %self.path.display(), offset, len, profile = ?profile);
+        let locked = self.file.write_owned();
+
         async move {
-            let span = span!(tracing::Level::DEBUG, "`FileIo::write()`",file = %self.path.display(), offset, len, profile = ?profile);
-            let locked = self.file.write_owned();
+            debug!("Write");
+            let mut l = locked.await;
 
-            async move {
-                debug!("Write");
-                let mut l = locked.await;
+            // Do data size checks
+            let op_len = len as u64 * bs;
+            let data_len: usize = data.iter().map(|b| b.len()).sum();
+            if op_len > data_len as u64 {
+                return CompletionStatus::new_simple(NvmeGenericStatus::DataSglLengthInvalid);
+            }
+            if data_len as u64 + start_pos > bs * self_len {
+                return CompletionStatus::new_simple(NvmeGenericStatus::LbaOutOfRange);
+            }
+            trace!("Passed sanity checks");
 
-                // Do data size checks
-                let op_len = len as u64 * bs;
-                let data_len: usize = data.iter().map(|b| b.len()).sum();
-                if op_len > data_len as u64 {
-                    return CompletionStatus::new_simple(NvmeGenericStatus::DataSglLengthInvalid);
+            match Self::seek_file(&mut l, offset * bs).await {
+                Ok(()) => {}
+                Err(e) => return e,
+            };
+
+            let mut iovec = Vec::with_capacity(data.len());
+            for i in &data {
+                iovec.push(std::io::IoSlice::new(i));
+            }
+            let iovec_ref = &mut &mut *iovec;
+
+            while !iovec_ref.is_empty() {
+                match l.write_vectored(iovec_ref).await {
+                    Ok(n) => {
+                        trace!("Wrote {n:#x} bytes");
+                        std::io::IoSlice::advance_slices(iovec_ref, n)
+                    }
+                    Err(e) => {
+                        return match e.kind() {
+                            ErrorKind::Interrupted => CompletionStatus::new(
+                                NvmeGenericStatus::CommandInterrupted,
+                                false,
+                                Some(RetryDelay::Now),
+                            ),
+                            e => {
+                                error!("Unhandled error: {e}");
+                                CompletionStatus::new_simple(NvmeGenericStatus::InternalDeviceError)
+                            }
+                        };
+                    }
                 }
-                if data_len as u64 + start_pos > bs * self_len {
-                    return CompletionStatus::new_simple(NvmeGenericStatus::LbaOutOfRange);
-                }
-                trace!("Passed sanity checks");
+            }
+            debug!("Wrote all bytes");
 
-                match Self::seek_file(&mut l, offset * bs).await {
+            if profile.fua {
+                match Self::flush_inner(&mut l).await {
                     Ok(()) => {}
                     Err(e) => return e,
-                };
-
-                let mut iovec = Vec::with_capacity(data.len());
-                for i in &data {
-                    iovec.push(std::io::IoSlice::new(i));
                 }
-                let iovec_ref = &mut &mut *iovec;
-
-                while !iovec_ref.is_empty() {
-                    match l.write_vectored(iovec_ref).await {
-                        Ok(n) => {
-                            trace!("Wrote {n:#x} bytes");
-                            std::io::IoSlice::advance_slices(iovec_ref, n)
-                        }
-                        Err(e) => {
-                            return match e.kind() {
-                                ErrorKind::Interrupted => CompletionStatus::new(
-                                    NvmeGenericStatus::CommandInterrupted,
-                                    false,
-                                    Some(RetryDelay::Now),
-                                ),
-                                e => {
-                                    error!("Unhandled error: {e}");
-                                    CompletionStatus::new_simple(
-                                        NvmeGenericStatus::InternalDeviceError,
-                                    )
-                                }
-                            };
-                        }
-                    }
-                }
-                debug!("Wrote all bytes");
-
-                if profile.fua {
-                    match Self::flush_inner(&mut l).await {
-                        Ok(()) => {}
-                        Err(e) => return e,
-                    }
-                }
-
-                CompletionStatus::success()
             }
-            .instrument(span)
+
+            CompletionStatus::success()
         }
+        .instrument(span)
     }
 
-    fn identify(&self) -> impl Future<Output = NvmIdentifyNs> + Send {
-        async {
-            NvmIdentifyNs::new(
-                self.len_lba,
-                self.len_lba,
-                0,
-                NsFeatures::empty(),
-                self.lba_index,
-            )
-        }
+    async fn identify(&self) -> NvmIdentifyNs {
+        NvmIdentifyNs::new(
+            self.len_lba,
+            self.len_lba,
+            0,
+            NsFeatures::empty(),
+            self.lba_index,
+        )
     }
 
     fn cmd_set_ns_struct(&self) -> IoCmdIdentifyNsDataStruct {
         IoCmdIdentifyNsDataStruct::new(true, IoImpacted::Fine)
     }
 
-    fn get_descriptors(&self) -> impl Future<Output = Vec<NsDescriptor>> + Send {
-        async { Vec::from([NsDescriptor::CommandSetId(CommandSet::NvmIo)]) }
+    async fn get_descriptors(&self) -> Vec<NsDescriptor> {
+        Vec::from([NsDescriptor::CommandSetId(CommandSet::NvmIo)])
     }
 }
 

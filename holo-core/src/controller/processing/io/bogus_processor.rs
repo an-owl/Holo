@@ -76,36 +76,32 @@ impl super::NvmIoNamespace for BogusProcessor {
     const NAME: &str = "nvm_zero";
 
     #[instrument(skip(self))]
-    fn flush(
-        &self,
-    ) -> impl Future<Output = impl Future<Output = CompletionStatus> + Send + 'static> + Send {
+    async fn flush(&self) -> impl Future<Output = CompletionStatus> + Send + 'static {
         info!("Flush");
-        self.write_inner()
+        self.write_inner().await
     }
 
     #[instrument(skip(self))]
-    fn read(
+    async fn read(
         &self,
         _offset: u64,
         len: u32,
         _profile: NvmIoArgs,
-    ) -> impl Future<
-        Output = impl Future<Output = (CompletionStatus, Vec<Box<[u8]>>)> + Send + 'static,
-    > + Send {
+    ) -> impl Future<Output = (CompletionStatus, Vec<Box<[u8]>>)> + Send + 'static {
         info!("Read");
-        self.read_inner(len)
+        self.read_inner(len).await
     }
 
     #[instrument(skip(self, _data))]
-    fn write(
+    async fn write(
         &self,
         _offset: u64,
         _len: u32,
         _data: Vec<Box<[u8]>>,
         _profile: NvmIoArgs,
-    ) -> impl Future<Output = impl Future<Output = CompletionStatus> + Send + 'static> + Send {
+    ) -> impl Future<Output = CompletionStatus> + Send + 'static {
         info!("Write");
-        self.write_inner()
+        self.write_inner().await
     }
 
     async fn identify(&self) -> NvmIdentifyNs {
