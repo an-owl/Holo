@@ -4,6 +4,12 @@ use holo_common::command::{CompletionStatus, SubmissionQueueEntry};
 use std::num::{NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64};
 use zerocopy::{Immutable, IntoBytes, TryFromBytes, Unaligned};
 
+#[cfg(feature = "compute")]
+pub mod subsys_memory;
+
+#[cfg(all(feature = "compute", not(target_family = "unix")))]
+compile_error!("The compute feature is only supported for Unix targets");
+
 pub const NVM_IO_VERSION: u32 = 0x00010200;
 
 #[derive(Clone, Copy, Debug, TryFromBytes, Immutable)]

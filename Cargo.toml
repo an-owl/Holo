@@ -12,6 +12,7 @@ edition.workspace = true
 
 [features]
 file-no-lock = [] # Disables the "file" driver locking the backing file.
+compute = ["holo-core/compute"]
 
 [workspace.dependencies]
 anyhow = "1.0.102"

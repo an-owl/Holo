@@ -5,6 +5,7 @@ edition.workspace = true
 
 [features]
 file-no-lock = []
+compute = []
 
 [dependencies]
 anyhow = { workspace = true }
