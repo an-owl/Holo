@@ -18,6 +18,8 @@ compute = ["holo-core/compute"]
 anyhow = "1.0.102"
 bitflags = "2.13.0"
 bitfield = "0.19.4"
+byte-unit = "5.2.6"
+byte-unit-serde = "0.1.1"
 clap = "4.6.7"
 crc-fast = "1.10"
 fast-async-mutex = "0.6.7"
@@ -27,6 +29,7 @@ holo-core = { path = "holo-core" }
 holo-fabric = { path = "holo-fabric" }
 holo-tcp-fabric = { path = "fabrics/tcp" }
 holo-macros = { path = "holo-macros" }
+memmap2 = "0.9.11"
 rand = "0.10.1"
 serde = { version = "1.0.228", features = ["derive"] }
 tempfile = "3.27.0"

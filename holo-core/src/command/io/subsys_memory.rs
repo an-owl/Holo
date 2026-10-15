@@ -1,8 +1,17 @@
-use holo_common::command::CompletionStatus;
+use crate::command::admin::identify::NsDescriptor;
+use holo_common::command::{CommandSet, CompletionStatus, NvmeGenericStatus};
+use memmap2::{Advice, UncheckedAdvice};
+use serde::Deserialize;
+use std::fs::File;
 use std::num::{NonZeroU8, NonZeroU32, NonZeroU64};
-use zerocopy::TryFromBytes;
+use std::os::fd::AsRawFd;
+use std::sync::Arc;
+use tracing::{debug, error, info, trace};
+use zerocopy::{IntoBytes, TryFromBytes};
 
 pub const SLM_VERSION: u32 = (1 << 16) | (1 << 8);
+const PAGE_SIZE: usize = 4096;
+const PAGE_MASK: usize = PAGE_SIZE - 1;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, TryFromBytes)]
 #[repr(u8)]
@@ -34,7 +43,7 @@ pub(crate) trait SubsystemLocalMemory {
         self,
         pos: u64,
         len: u32,
-    ) -> impl Future<Output = (CompletionStatus, Vec<Box<[u8]>>)> + Send + 'static;
+    ) -> impl Future<Output = (CompletionStatus, Box<[u8]>)> + Send + 'static;
 
     /// Write `len` bytes beginning at `pos`.
     fn write(
@@ -132,5 +141,213 @@ impl SlmCommandSetIdentifyNs {
 impl Default for SlmCommandSetIdentifyNs {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// This is *the* namespace for Subsystem Local Memory.
+/// Internally it uses an anonymous `mmap`ed memory region.
+///
+/// The memory region is allowed by the NVMe Subsystem Local Memory specification to be mutable aliased.
+/// It is the hosts job to ensure that the stored data remains sane.
+///
+/// # Safety
+///
+/// MemoryNamespace allows aliased mutable access to this for the purpose of command operation.
+/// The mapped *memory* is owned by the namespace, the *data within* is owned by the host.
+/// It is therefore the hosts job to ensure that memory safety of the contained data.
+struct MemoryNamespace {
+    mmap: memmap2::MmapMut,
+    file: File,
+    pointer: *mut u8,
+    config: NamespaceConfig,
+}
+
+impl Drop for MemoryNamespace {
+    fn drop(&mut self) {
+        let _ = self
+            .file
+            .set_len(0) // We cant unlink the file but we can delete its data.
+            .inspect_err(|e| error!("Failed to perform cleanup: {e}"));
+    }
+}
+
+#[derive(Deserialize, Debug)]
+struct NamespaceConfig {
+    #[serde(with = "byte_unit_serde")]
+    size: u64,
+
+    /// Enable promotion to hugepage
+    #[serde(default)]
+    enable_hugepage: bool,
+
+    /// Indicates the minimum length for a "fill" command to clear the indicated memory range.
+    #[serde(with = "byte_unit_serde", default = "default_inval_threshold")]
+    inval_threshold: u64,
+}
+
+fn default_inval_threshold() -> u64 {
+    65536
+}
+
+impl MemoryNamespace {
+    pub fn new(cfg: &str) -> anyhow::Result<Self> {
+        let cfg: NamespaceConfig = toml::from_str(cfg)?;
+
+        let file = tempfile::tempfile()?;
+        file.set_len(cfg.size)?;
+
+        info!("Creating Subsystem Local Memory namespace with config {cfg:?}");
+        // tempfile::tempfile()
+        let mut mmap = unsafe {
+            memmap2::MmapOptions::new()
+                .len(cfg.size.try_into()?)
+                .map_mut(&file)?
+        };
+
+        if cfg.enable_hugepage {
+            let _ = mmap
+                .advise(Advice::HugePage)
+                .inspect_err(|e| error!("Failed to enable hugepage: {e}"));
+        }
+
+        Ok(Self {
+            pointer: mmap.as_mut_ptr(),
+            mmap,
+            config: cfg,
+            file,
+        })
+    }
+
+    /// Determines if the given args are within namespace memory range.
+    const fn pos_sane(&self, offset: u64, len: u32) -> bool {
+        offset + len as u64 <= self.config.size
+    }
+
+    /// Attempts to set `MADV_REMOVE` advise for the given range for the
+    /// If the range is not page aligned then extra leading and trailing bytes will be set to zero.
+    ///
+    /// If the call to `madvise` fails then memory will not be modified.
+    unsafe fn try_invaladate_unaligned(&self, offset: u64, len: u32) -> anyhow::Result<()> {
+        // Note that the system memory layout shall prevent overflows & data truncation
+        let bottom_len = len as usize & PAGE_MASK;
+
+        let inval_offset = offset as usize + bottom_len;
+        let inval_len = len as usize - bottom_len;
+
+        let tail_len = (len as usize - bottom_len) & PAGE_MASK;
+        let tail_offset = offset as usize + (len as usize - tail_len);
+
+        // SAFETY: Upheld by host
+        unsafe {
+            self.invalidate(inval_offset, inval_len)?;
+            self.set_zero(offset as usize, bottom_len);
+            self.set_zero(tail_offset, tail_len);
+        }
+
+        Ok(())
+    }
+
+    /// Attempts to remove the indicated range, freeing the associated memory.
+    /// Upon success, all subsequent reads shall return `0`.
+    unsafe fn invalidate(&self, offset: usize, len: usize) -> anyhow::Result<()> {
+        // SAFETY: It's the hosts job to ensure this is safe. Not mine.
+        // It's their data.
+        anyhow::ensure!(len != 0, "Invalidate len is zero");
+        unsafe {
+            self.mmap
+                .unchecked_advise_range(UncheckedAdvice::Remove, offset, len)
+        }?;
+        Ok(())
+    }
+
+    /// Sets the indicated range to zero.
+    unsafe fn set_zero(&self, offset: usize, len: usize) {
+        // SAFETY: Upheld by caller
+        unsafe { self.pointer.byte_add(offset).write_bytes(0, len) };
+    }
+}
+
+// SAFETY: MemoryNamespace contains a mutable raw pointer.
+// See struct doc for why this is safe.
+unsafe impl Send for MemoryNamespace {}
+unsafe impl Sync for MemoryNamespace {}
+
+impl SubsystemLocalMemory for Arc<MemoryNamespace> {
+    #[tracing::instrument(skip(self))]
+    async fn fill(self, pos: u64, len: u32) -> CompletionStatus {
+        debug!("Fill");
+        if !self.pos_sane(pos, len) {
+            return CompletionStatus::new_simple(NvmeGenericStatus::LbaOutOfRange);
+        }
+        if len >= self.config.inval_threshold as u32 {
+            debug!("Attempting to madvise");
+
+            // SAFETY: Is upheld by host.
+            let rc = unsafe { self.try_invaladate_unaligned(pos, len) };
+
+            if rc.is_ok() {
+                return CompletionStatus::success();
+            }
+        }
+
+        // SAFETY: It is the hosts job to maintain data safety
+        unsafe { self.set_zero(pos as usize, len as usize) };
+        CompletionStatus::success()
+    }
+
+    #[tracing::instrument(skip(self))]
+    async fn read(self, pos: u64, len: u32) -> (CompletionStatus, Box<[u8]>) {
+        debug!("Read");
+
+        if !self.pos_sane(pos, len) {
+            return (
+                CompletionStatus::new_simple(NvmeGenericStatus::LbaOutOfRange),
+                Box::from([]),
+            );
+        }
+        (
+            CompletionStatus::success(),
+            // SAFETY: It is the hosts job to maintain data safety
+            Box::from(&self.mmap[pos as usize..pos as usize + len as usize]),
+        )
+    }
+
+    #[tracing::instrument(skip(self, data))]
+    async fn write(self, pos: u64, len: u32, data: Vec<Box<[u8]>>) -> CompletionStatus {
+        debug!("Write");
+        if data.iter().map(|b| b.len()).sum::<usize>() < len as usize {
+            return CompletionStatus::new_simple(NvmeGenericStatus::DataSglLengthInvalid);
+        }
+        if !self.pos_sane(pos, len) {
+            return CompletionStatus::new_simple(NvmeGenericStatus::LbaOutOfRange);
+        }
+
+        let mut offset = pos as usize;
+        let mut remain = len as usize;
+        for i in data {
+            let len = i.len().min(remain);
+            trace!("Writing {len} bytes at {offset}");
+            // SAFETY: It is the hosts job to maintain data safety
+            // self.pos_sane() ensures that the data cannot overflow the allocated memory
+            unsafe { self.pointer.byte_add(offset).copy_from(i.as_ptr(), len) };
+            offset += len;
+            remain -= len;
+            if remain == 0 {
+                break;
+            }
+        }
+
+        CompletionStatus::success()
+    }
+
+    fn identify(&self) -> SlmIdentifyNs {
+        SlmIdentifyNs::new(self.config.size)
+    }
+
+    fn get_descriptors(&self) -> Vec<NsDescriptor> {
+        vec![NsDescriptor::CommandSetId(CommandSet::SubsystemMemory)]
+    }
+    fn get_fd(&self) -> i32 {
+        self.file.as_raw_fd()
     }
 }
