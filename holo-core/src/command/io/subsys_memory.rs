@@ -1,5 +1,6 @@
 use crate::command::admin::identify::NsDescriptor;
 use holo_common::command::{CommandSet, CompletionStatus, NvmeGenericStatus};
+use crate::command::io::{NsFeatures, NvmIdentifyNs};
 use memmap2::{Advice, UncheckedAdvice};
 use serde::Deserialize;
 use std::fs::File;
@@ -8,6 +9,7 @@ use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use tracing::{debug, error, info, trace};
 use zerocopy::{IntoBytes, TryFromBytes};
+use zerocopy::{Immutable, IntoBytes, TryFromBytes};
 
 pub const SLM_VERSION: u32 = (1 << 16) | (1 << 8);
 const PAGE_SIZE: usize = 4096;
@@ -53,11 +55,13 @@ pub(crate) trait SubsystemLocalMemory {
         data: Vec<Box<[u8]>>,
     ) -> impl Future<Output = CompletionStatus> + Send + 'static;
 
-    fn identify(&self) -> SlmIdentifyNs;
+    fn identify(&self) -> super::NvmIdentifyNs;
+
+    fn cmd_specific_identify_ns(&self) -> SlmIdentifyNs;
 
     /// This fn is in the code path for handling [IdentifyPage::IoCommandIdentifyNamespace]
     /// when CSI is set to [crate::nvm::command::CommandSet::NvmIo] and NSID is set to this namespace.
-    fn cmd_set_id_ns(&self) -> SlmCommandSetIdentifyNs {
+    fn cmd_set_controller_struct(&self) -> SlmCommandSetIdentifyNs {
         SlmCommandSetIdentifyNs::new()
     }
 
@@ -70,7 +74,7 @@ pub(crate) trait SubsystemLocalMemory {
     fn get_fd(&self) -> i32;
 }
 
-#[derive(IntoBytes)]
+#[derive(IntoBytes, Immutable)]
 #[repr(C, packed)]
 pub(crate) struct SlmIdentifyNs {
     namespace_size: u64,
@@ -100,7 +104,7 @@ impl SlmIdentifyNs {
     }
 }
 
-#[derive(Copy, Clone, IntoBytes)]
+#[derive(Copy, Clone, IntoBytes, Immutable)]
 #[repr(C)]
 pub(crate) struct SlmFormat {
     data_size: u8, // must be set to zero.
@@ -126,6 +130,8 @@ impl SlmFormat {
     }
 }
 
+#[derive(IntoBytes, Immutable)]
+#[allow(unused)]
 pub(crate) struct SlmCommandSetIdentifyNs {
     version: u32,
 }
@@ -340,7 +346,11 @@ impl SubsystemLocalMemory for Arc<MemoryNamespace> {
         CompletionStatus::success()
     }
 
-    fn identify(&self) -> SlmIdentifyNs {
+    fn identify(&self) -> NvmIdentifyNs {
+        NvmIdentifyNs::new(0, 0, 0, NsFeatures::empty(), 0)
+    }
+
+    fn cmd_specific_identify_ns(&self) -> SlmIdentifyNs {
         SlmIdentifyNs::new(self.config.size)
     }
 
