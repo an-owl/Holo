@@ -351,3 +351,151 @@ impl SubsystemLocalMemory for Arc<MemoryNamespace> {
         self.file.as_raw_fd()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ns_read() {
+        let ns = Arc::new(MemoryNamespace::new("size = '64Ki'").unwrap());
+        let (sts, data) = ns
+            .clone()
+            .read(0, (byte_unit::Byte::KIBIBYTE.as_u64() * 64) as u32)
+            .await;
+        assert_eq!(sts, CompletionStatus::success());
+        assert!(data.iter().find(|e| **e != 0).is_none());
+    }
+
+    #[tokio::test]
+    async fn ns_read_oob() {
+        let ns = Arc::new(MemoryNamespace::new("size = '64Ki'").unwrap());
+        let (sts, data) = ns
+            .clone()
+            .read(4, (byte_unit::Byte::KIBIBYTE.as_u64() * 64) as u32)
+            .await;
+        assert_ne!(sts, CompletionStatus::success());
+        assert!(data.iter().find(|e| **e != 0).is_none());
+    }
+
+    #[tokio::test]
+    async fn ns_write() {
+        let ns = Arc::new(MemoryNamespace::new("size = '64Ki'").unwrap());
+        let sts = ns
+            .clone()
+            .write(0, 0x1000, vec![vec![1u8; 0x1000].into_boxed_slice()])
+            .await;
+        assert_eq!(sts, CompletionStatus::success());
+
+        let (sts, data) = ns.clone().read(0, 0x1004).await;
+        assert_eq!(sts, CompletionStatus::success());
+        assert!(data[..0x1000].iter().find(|e| **e != 1).is_none());
+        assert!(data[0x1000..].iter().find(|e| **e != 0).is_none());
+
+        let sts = ns
+            .clone()
+            .write(0xffc, 8, vec![vec![2; 8].into_boxed_slice()])
+            .await;
+        assert_eq!(sts, CompletionStatus::success());
+
+        let (sts, data) = ns.clone().read(0, 0x1004).await;
+        assert_eq!(sts, CompletionStatus::success());
+        assert!(data[..0xffc].iter().find(|e| **e != 1).is_none());
+        assert!(data[0xffc..0x1004].iter().find(|e| **e != 2).is_none());
+
+        let (sts, data) = ns
+            .clone()
+            .read(0, (byte_unit::Byte::KIBIBYTE.as_u64() * 64) as u32)
+            .await;
+        assert_eq!(sts, CompletionStatus::success());
+        assert!(data[..0xffc].iter().find(|e| **e != 1).is_none());
+        assert!(data[0xffc..0x1004].iter().find(|e| **e != 2).is_none());
+        assert!(data[0x1004..].iter().find(|e| **e != 0).is_none());
+
+        let sts = ns
+            .clone()
+            .write(
+                0,
+                (byte_unit::Byte::KIBIBYTE.as_u64() * 64) as u32,
+                vec![
+                    vec![3u8; 0xffc].into_boxed_slice(),
+                    vec![4; 0x8].into_boxed_slice(),
+                    vec![5; (byte_unit::Byte::KIBIBYTE.as_u64() as usize * 63) - 4]
+                        .into_boxed_slice(),
+                ],
+            )
+            .await;
+        assert_eq!(sts, CompletionStatus::success());
+
+        let (sts, data) = ns
+            .clone()
+            .read(0, (byte_unit::Byte::KIBIBYTE.as_u64() * 64) as u32)
+            .await;
+        assert_eq!(sts, CompletionStatus::success());
+
+        let mut last = 0xff;
+        for (i, b) in data.iter().enumerate() {
+            if *b != last {
+                println!("{i}: Byte changed to {b}");
+                last = *b;
+            }
+        }
+
+        assert!(data[..0xffc].iter().find(|e| **e != 3).is_none());
+        assert!(data[0xffc..0x1004].iter().find(|e| **e != 4).is_none());
+        assert!(data[0x1004..].iter().find(|e| **e != 5).is_none());
+    }
+
+    #[tokio::test]
+    async fn ns_fill() {
+        let ns = Arc::new(MemoryNamespace::new("size = '64Ki'\ninval_threshold = '4Ki'").unwrap());
+        assert_eq!(
+            ns.clone()
+                .write(0, 64 * 1024, vec![vec![0xff; 64 * 1024].into_boxed_slice()])
+                .await,
+            CompletionStatus::success()
+        );
+
+        ns.clone().fill(0, 32).await;
+        let (sts, data) = ns.clone().read(0, 64).await;
+        assert_eq!(sts, CompletionStatus::success());
+        assert!(data[..32].iter().find(|e| **e != 0).is_none());
+        assert!(data[32..].iter().find(|e| **e != 0xff).is_none());
+
+        ns.clone().fill(0, 32).await;
+        let (sts, data) = ns.clone().read(0, 0x1000).await;
+        assert_eq!(sts, CompletionStatus::success());
+        assert!(data[..32].iter().find(|e| **e != 0).is_none());
+        assert!(data[32..].iter().find(|e| **e != 0xff).is_none());
+
+        assert_eq!(
+            ns.clone().fill(0x1000, 0x1000).await,
+            CompletionStatus::success()
+        );
+        let (sts, data) = ns.clone().read(0, 0x3000).await;
+        assert_eq!(sts, CompletionStatus::success());
+        assert!(data[..32].iter().find(|e| **e != 0).is_none());
+        assert!(data[32..0x1000].iter().find(|e| **e != 0xff).is_none());
+        assert!(data[0x1000..0x2000].iter().find(|e| **e != 0x0).is_none());
+        assert!(data[0x2000..].iter().find(|e| **e != 0xff).is_none());
+    }
+
+    #[tokio::test]
+    async fn invalidate() {
+        let ns = Arc::new(MemoryNamespace::new("size = '64Ki'\ninval_threshold = '4Ki'").unwrap());
+        let sts = ns
+            .clone()
+            .write(0, 64 * 1024, vec![vec![0xff; 64 * 1024].into_boxed_slice()])
+            .await;
+        assert_eq!(sts, CompletionStatus::success());
+
+        unsafe { ns.try_invaladate_unaligned(0, 4096) }.unwrap();
+        let (sts, data) = ns.clone().read(0, 0x2000).await;
+        assert_eq!(sts, CompletionStatus::success());
+        assert!(data[..0x1000].iter().find(|e| **e != 0).is_none());
+        assert!(data[0x1000..].iter().find(|e| **e != 0xff).is_none());
+
+        // Invalid: The invalidate len is zero.
+        unsafe { ns.try_invaladate_unaligned(0x1010, 0xff0).unwrap_err() };
+    }
+}
