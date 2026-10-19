@@ -70,7 +70,7 @@ impl super::CommandProcessor for IoCommandProcessor {
     }
 }
 
-type BoxedCommand<'a> =
+pub(crate) type BoxedCommand<'a> =
     BoxFuture<'a, BoxFuture<'static, (CompletionQueueEntry<NoHeadPtr>, Vec<Box<[u8]>>)>>;
 
 pub trait IoCommandEngine: Send + Sync + 'static {

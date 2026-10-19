@@ -1,19 +1,24 @@
-use crate::command::admin::identify::NsDescriptor;
-use holo_common::command::{CommandSet, CompletionStatus, NvmeGenericStatus};
+use crate::command::admin::identify::{IdentifyArgs, IdentifyPage, NsDescriptor};
 use crate::command::io::{NsFeatures, NvmIdentifyNs};
+use crate::controller::processing::io::IoCommandEngine;
+use futures_util::FutureExt;
+use futures_util::future::BoxFuture;
+use holo_common::command::{
+    CommandSet, CompletionQueueEntry, CompletionStatus, NvmeGenericStatus, SubmissionQueueEntry,
+};
 use memmap2::{Advice, UncheckedAdvice};
 use serde::Deserialize;
 use std::fs::File;
 use std::num::{NonZeroU8, NonZeroU32, NonZeroU64};
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
-use tracing::{debug, error, info, trace};
-use zerocopy::{IntoBytes, TryFromBytes};
+use tracing::{debug, error, info, trace, warn};
 use zerocopy::{Immutable, IntoBytes, TryFromBytes};
 
 pub const SLM_VERSION: u32 = (1 << 16) | (1 << 8);
 const PAGE_SIZE: usize = 4096;
 const PAGE_MASK: usize = PAGE_SIZE - 1;
+pub const NAME: &str = "sys-mem";
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, TryFromBytes)]
 #[repr(u8)]
@@ -161,7 +166,7 @@ impl Default for SlmCommandSetIdentifyNs {
 /// MemoryNamespace allows aliased mutable access to this for the purpose of command operation.
 /// The mapped *memory* is owned by the namespace, the *data within* is owned by the host.
 /// It is therefore the hosts job to ensure that memory safety of the contained data.
-struct MemoryNamespace {
+pub(crate) struct MemoryNamespace {
     mmap: memmap2::MmapMut,
     file: File,
     pointer: *mut u8,
@@ -196,7 +201,7 @@ fn default_inval_threshold() -> u64 {
 }
 
 impl MemoryNamespace {
-    pub fn new(cfg: &str) -> anyhow::Result<Self> {
+    pub(crate) fn new(cfg: &str) -> anyhow::Result<Self> {
         let cfg: NamespaceConfig = toml::from_str(cfg)?;
 
         let file = tempfile::tempfile()?;
@@ -278,6 +283,7 @@ impl MemoryNamespace {
 unsafe impl Send for MemoryNamespace {}
 unsafe impl Sync for MemoryNamespace {}
 
+#[expect(dead_code)]
 impl SubsystemLocalMemory for Arc<MemoryNamespace> {
     #[tracing::instrument(skip(self))]
     async fn fill(self, pos: u64, len: u32) -> CompletionStatus {
@@ -359,6 +365,129 @@ impl SubsystemLocalMemory for Arc<MemoryNamespace> {
     }
     fn get_fd(&self) -> i32 {
         self.file.as_raw_fd()
+    }
+}
+
+impl IoCommandEngine for Arc<MemoryNamespace> {
+    fn run_cmd(
+        &self,
+        sqe: SubmissionQueueEntry,
+        data: Vec<Box<[u8]>>,
+    ) -> crate::controller::processing::io::BoxedCommand<'_> {
+        async move {
+            let Ok(opcode) = Opcode::try_read_from_bytes(&[sqe.header.command_opcode]) else {
+                return async move {
+                    (
+                        CompletionQueueEntry::new_no_head(
+                            sqe.header.command_id,
+                            CompletionStatus::new_simple(NvmeGenericStatus::InvalidCommandOpcode),
+                            0u64,
+                        ),
+                        vec![],
+                    )
+                }
+                .boxed();
+            };
+
+            let offset = sqe.dword_10[0] as u64 | ((sqe.dword_10[1] as u64) << 32);
+            let len = sqe.dword_10[2];
+
+            // Guarantee that args are aligned to dword
+            if (offset as u32 | len) & (4 - 1) != 0 {
+                return async move {
+                    (
+                        CompletionQueueEntry::new_no_head(
+                            sqe.header.command_id,
+                            CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                            0u64,
+                        ),
+                        vec![],
+                    )
+                }
+                .boxed();
+            }
+
+            match opcode {
+                Opcode::Copy => {
+                    return async move {
+                        (
+                            CompletionQueueEntry::new_no_head(
+                                sqe.header.command_id,
+                                CompletionStatus::new_simple(
+                                    NvmeGenericStatus::InvalidCommandOpcode,
+                                ),
+                                0u64,
+                            ),
+                            vec![vec![].into_boxed_slice()],
+                        )
+                    }
+                    .boxed();
+                }
+                Opcode::Read => self
+                    .clone()
+                    .read(offset, len)
+                    .map(move |(sts, d)| {
+                        (
+                            CompletionQueueEntry::new_no_head(sqe.header.command_id, sts, 0u64),
+                            vec![d],
+                        )
+                    })
+                    .boxed(),
+                Opcode::Fill => self
+                    .clone()
+                    .fill(offset, len)
+                    .map(move |sts| {
+                        (
+                            CompletionQueueEntry::new_no_head(sqe.header.command_id, sts, 0u64),
+                            vec![],
+                        )
+                    })
+                    .boxed(),
+                Opcode::Write => self
+                    .clone()
+                    .write(offset, len, data)
+                    .map(move |sts| {
+                        (
+                            CompletionQueueEntry::new_no_head(sqe.header.command_id, sts, 0u64),
+                            vec![],
+                        )
+                    })
+                    .boxed(),
+            }
+        }
+        .boxed()
+    }
+
+    fn identify_ns(&self, args: IdentifyArgs) -> BoxFuture<'_, (CompletionStatus, Box<[u8]>)> {
+        async move {
+            let mut out_data = Vec::with_capacity(0x1000);
+            match args.cns {
+                IdentifyPage::Namespace => out_data.extend(self.identify().as_bytes()),
+                IdentifyPage::NamespaceDescriptorList => {
+                    for i in self.get_descriptors() {
+                        i.push_vec(&mut out_data);
+                    }
+                }
+                IdentifyPage::IoCommandIdentifyNamespace => {
+                    out_data.extend(self.cmd_specific_identify_ns().as_bytes())
+                }
+                IdentifyPage::IoCommandIdentifyController => {
+                    out_data.extend(self.cmd_set_controller_struct().as_bytes())
+                }
+                _ => {
+                    warn!(
+                        "Invalid identify page for {}",
+                        std::any::type_name::<IdentifyPage>()
+                    );
+                    return (
+                        CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                        vec![].into_boxed_slice(),
+                    );
+                }
+            }
+            (CompletionStatus::success(), out_data.into_boxed_slice())
+        }
+        .boxed()
     }
 }
 

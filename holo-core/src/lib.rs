@@ -109,6 +109,10 @@ impl Subsystem {
                 processing::io::FileIo::NAME => processing::io::FileIo::new(&table.to_string())
                     .await
                     .map(|e| Arc::new(e) as Arc<dyn processing::io::IoCommandEngine>),
+                command::io::subsys_memory::NAME => {
+                    command::io::subsys_memory::MemoryNamespace::new(&table.to_string())
+                        .map(|e| Arc::new(Arc::new(e)) as Arc<dyn processing::io::IoCommandEngine>)
+                }
                 e => {
                     warn!("Unknown driver {e}");
                     continue;
