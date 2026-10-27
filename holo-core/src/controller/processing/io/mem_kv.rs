@@ -240,7 +240,7 @@ impl KeyValueNamespace for MemKv {
                             let diff = len as i64 - lock.len() as i64;
                             let mut l_state = state.lock().unwrap();
 
-                            if l_state.current_size.strict_add_signed(diff) > l_state.current_size {
+                            if l_state.current_size.strict_add_signed(diff) > cfg.max_size {
                                 debug!("Capacity exceeded");
                                 return CompletionStatus::new_simple(
                                     NvmeGenericStatus::CapacityExceeded,
