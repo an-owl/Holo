@@ -139,9 +139,13 @@ impl KeyValueNamespace for MemKv {
             async move {
                 let tree = r.await;
                 let mut out_buff = Vec::with_capacity(host_buffer_size as usize);
+                out_buff.extend([0, 0, 0, 0]); // Push 4 bytes;
+                let mut count: u32 = 0;
                 for key in tree.keys().filter(|&&k| k >= start_key) {
-                    out_buff.extend_from_slice(key.as_list_entry().as_slice())
+                    out_buff.extend_from_slice(key.as_list_entry().as_slice());
+                    count += 1;
                 }
+                out_buff[0..4].copy_from_slice(&count.to_le_bytes()[..]);
                 (
                     CompletionStatus::success(),
                     vec![out_buff.into_boxed_slice()],
