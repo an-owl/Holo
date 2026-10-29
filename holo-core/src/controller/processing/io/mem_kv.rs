@@ -10,7 +10,7 @@ use std::collections::btree_map::Entry;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use toml::Value;
-use tracing::{Instrument, debug, error, info, instrument, trace};
+use tracing::{Instrument, debug, error, info, instrument, trace, warn};
 
 pub struct MemKv {
     config: Config,
@@ -135,22 +135,28 @@ impl KeyValueNamespace for MemKv {
     > + Send {
         async move {
             let r = self.tree.read_owned();
+            let span = tracing::span!(tracing::Level::INFO, "MemKv::list()", key = %start_key, host_buffer_size);
 
             async move {
+                info!("Listing keys");
                 let tree = r.await;
                 let mut out_buff = Vec::with_capacity(host_buffer_size as usize);
                 out_buff.extend([0, 0, 0, 0]); // Push 4 bytes;
                 let mut count: u32 = 0;
                 for key in tree.keys().filter(|&&k| k >= start_key) {
+                    trace!("Adding key at {:?}", key);
                     out_buff.extend_from_slice(key.as_list_entry().as_slice());
                     count += 1;
                 }
+
+                debug!("Outputting {count} keys");
                 out_buff[0..4].copy_from_slice(&count.to_le_bytes()[..]);
                 (
                     CompletionStatus::success(),
                     vec![out_buff.into_boxed_slice()],
                 )
             }
+            .instrument(span)
         }
     }
 
@@ -160,14 +166,20 @@ impl KeyValueNamespace for MemKv {
     ) -> impl Future<Output = impl Future<Output = CompletionStatus> + Send + 'static> + Send {
         async move {
             let r = self.tree.read_owned();
-            let span = tracing::span!(tracing::Level::INFO, "MemKv::exists()");
+            let span = tracing::span!(tracing::Level::INFO, "MemKv::exists()", key = %key);
 
             async move {
-                trace!("Checking key {:?}", key);
+                debug!("Checking key {:?}", key);
                 let tree = r.await;
                 match tree.contains_key(&key) {
-                    true => CompletionStatus::success(),
-                    false => CompletionStatus::new_simple(NvmeGenericStatus::KvKeyDoesNotExist),
+                    true => {
+                        debug!("Key found");
+                        CompletionStatus::success()
+                    }
+                    false => {
+                        debug!("Key not found");
+                        CompletionStatus::new_simple(NvmeGenericStatus::KvKeyDoesNotExist)
+                    }
                 }
             }
             .instrument(span)
@@ -209,7 +221,7 @@ impl KeyValueNamespace for MemKv {
                         if !options.contains(StoreOption::NO_CREATE) {
                             debug!("Inserting new key");
                             if num_keys >= cfg.max_keys {
-                                trace!("Too many keys");
+                                warn!("Too many keys");
                                 return CompletionStatus::new_simple(
                                     NvmeGenericStatus::CapacityExceeded,
                                 );
@@ -218,7 +230,7 @@ impl KeyValueNamespace for MemKv {
                             e.insert(RwLock::new(Arc::new(v)));
                             let mut l_state = state.lock().unwrap();
                             if l_state.current_size + len as u64 > cfg.max_size {
-                                debug!(
+                                warn!(
                                     "Exceeded quota {} - current usage {} - new usage {}",
                                     cfg.max_size, l_state.current_size, l_state.current_size
                                 );
@@ -227,7 +239,7 @@ impl KeyValueNamespace for MemKv {
                                 );
                             } else {
                                 l_state.current_size = l_state.current_size + len as u64;
-                                trace!("Updated size to {}", l_state.current_size);
+                                debug!("Updated size to {}", l_state.current_size);
                             }
 
                             CompletionStatus::success()
@@ -279,21 +291,24 @@ impl KeyValueNamespace for MemKv {
     > + Send {
         async move {
             let r = self.tree.read_owned();
-            let span = tracing::span!(tracing::Level::INFO, "MemKv::exists()");
+            let span = tracing::span!(tracing::Level::INFO, "MemKv::exists()", key = %key, host_buffer_size);
 
             async move {
                 let tree = r.await;
                 match tree.get(&key) {
-                    None => (
-                        CompletionStatus::new_simple(NvmeGenericStatus::KvKeyDoesNotExist),
-                        Vec::new().into_boxed_slice(),
-                        0,
-                    ),
+                    None => {
+                        warn!("Key not present {:?}", key);
+                        (
+                            CompletionStatus::new_simple(NvmeGenericStatus::KvKeyDoesNotExist),
+                            Vec::new().into_boxed_slice(),
+                            0,
+                        )
+                    }
                     Some(v) => {
                         let v = v.read().await;
                         let value = v.clone();
                         drop(v);
-
+                        debug!("Got value. len {}", value.len());
                         let out_buff = Vec::from(&value[..host_buffer_size as usize]);
                         (
                             CompletionStatus::success(),
