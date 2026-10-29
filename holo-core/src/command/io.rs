@@ -89,7 +89,7 @@ pub trait NvmIoNamespace: Send + Sync + 'static {
 macro_rules! impl_io_cmd_engine {
     ($typ:ty as NvmIoNamespace) => {
 
-        impl $crate::processing::io::IoCommandEngine for $typ
+        impl ::holo_common::command::IoCommandEngine for $typ
         where
             $typ: $crate::command::io::NvmIoNamespace,
         {
@@ -175,16 +175,16 @@ macro_rules! impl_io_cmd_engine {
                 )
             }
 
-            fn identify_ns(&self, args: $crate::command::admin::identify::IdentifyArgs) -> ::futures_util::future::BoxFuture<'_, (CompletionStatus, Box<[u8]>)> {
+            fn identify_ns(&self, args: ::holo_common::command::identify::IdentifyArgs) -> ::futures_util::future::BoxFuture<'_, (CompletionStatus, Box<[u8]>)> {
                 let span = ::tracing::span!(::tracing::Level::INFO, "IoCommandEngine::identify_ns");
                 ::futures_util::FutureExt::boxed(
                     ::tracing::Instrument::instrument(
                         async move {
                             let mut v = ::std::vec::Vec::with_capacity(4096);
                             match args.cns {
-                                $crate::command::admin::identify::IdentifyPage::Namespace => v.extend_from_slice(::zerocopy::IntoBytes::as_bytes(&$crate::command::io::NvmIoNamespace::identify(self).await)),
+                                ::holo_common::command::identify::IdentifyPage::Namespace => v.extend_from_slice(::zerocopy::IntoBytes::as_bytes(&$crate::command::io::NvmIoNamespace::identify(self).await)),
 
-                                $crate::command::admin::identify::IdentifyPage::NamespaceDescriptorList => {
+                                ::holo_common::command::identify::IdentifyPage::NamespaceDescriptorList => {
                                     let descriptors = $crate::command::io::NvmIoNamespace::get_descriptors(self).await;
                                     for d in descriptors {
                                         ::tracing::trace!("Writing {d:?} into buffer");
@@ -192,7 +192,7 @@ macro_rules! impl_io_cmd_engine {
                                     }
                                     ::tracing::trace!("Completing with {} bytes", v.len());
                                 }
-                                $crate::command::admin::identify::IdentifyPage::IoCommandIdentifyNamespace => {
+                                ::holo_common::command::identify::IdentifyPage::IoCommandIdentifyNamespace => {
                                     if args.command_set_id == ::holo_common::command::CommandSet::NvmIo as u8 {
                                         v.extend_from_slice(::zerocopy::IntoBytes::as_bytes(&$crate::command::io::NvmIoNamespace::cmd_set_id_ns(self)));
                                     } else {
@@ -202,7 +202,7 @@ macro_rules! impl_io_cmd_engine {
                                         );
                                     }
                                 }
-                                $crate::command::admin::identify::IdentifyPage::IoCommandIdentifyNsStruct => {
+                                ::holo_common::command::identify::IdentifyPage::IoCommandIdentifyNsStruct => {
                                     v.extend_from_slice(::zerocopy::IntoBytes::as_bytes(&$crate::command::io::NvmIoNamespace::cmd_set_ns_struct(self)))
                                 }
                                 e => {

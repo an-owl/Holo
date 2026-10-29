@@ -5,6 +5,8 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
 const TCP_NON_CAPSULE_DATA: u8 = 0xA;
 
+pub mod identify;
+
 #[repr(C)]
 #[derive(Debug, FromBytes, KnownLayout, Immutable, Clone)]
 pub struct SubmissionQueueEntry {
@@ -587,6 +589,19 @@ pub enum CommandSet {
     ZonedNameSpace = 2,
     SubsystemMemory = 3,
     ComputationalPrograms = 4,
+}
+
+type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub type BoxedCommand<'a> =
+    BoxFuture<'a, BoxFuture<'static, (CompletionQueueEntry<NoHeadPtr>, Vec<Box<[u8]>>)>>;
+
+pub trait IoCommandEngine: Send + Sync + 'static {
+    fn run_cmd(&self, sqe: SubmissionQueueEntry, data: Vec<Box<[u8]>>) -> BoxedCommand<'_>;
+
+    fn identify_ns(
+        &self,
+        args: identify::IdentifyArgs,
+    ) -> BoxFuture<'_, (CompletionStatus, Box<[u8]>)>;
 }
 
 #[cfg(test)]

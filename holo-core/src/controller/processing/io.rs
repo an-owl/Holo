@@ -1,16 +1,13 @@
 use crate::command::io::*;
+pub use bogus_processor::BogusProcessor;
+pub use file_io::FileIo;
 use futures_util::FutureExt;
-use futures_util::future::BoxFuture;
 use holo_common::command::{
     CompletionQueueEntry, CompletionStatus, NoHeadPtr, NvmeGenericStatus, SubmissionQueueEntry,
 };
 use std::num::NonZeroU8;
 use std::sync::Arc;
 use tracing::instrument;
-
-pub use crate::command::admin::identify::IdentifyArgs;
-pub use bogus_processor::BogusProcessor;
-pub use file_io::FileIo;
 
 pub(crate) static LBA_FORMATS: [LbaFormat; 64] = {
     let mut def = [LbaFormat {
@@ -68,13 +65,4 @@ impl super::CommandProcessor for IoCommandProcessor {
             f.run_cmd(sqe, data).await
         }
     }
-}
-
-pub(crate) type BoxedCommand<'a> =
-    BoxFuture<'a, BoxFuture<'static, (CompletionQueueEntry<NoHeadPtr>, Vec<Box<[u8]>>)>>;
-
-pub trait IoCommandEngine: Send + Sync + 'static {
-    fn run_cmd<'a>(&'a self, sqe: SubmissionQueueEntry, data: Vec<Box<[u8]>>) -> BoxedCommand<'a>;
-
-    fn identify_ns(&self, args: IdentifyArgs) -> BoxFuture<'_, (CompletionStatus, Box<[u8]>)>;
 }

@@ -3,6 +3,7 @@ extern crate self as holo_nvme;
 use crate::command::io::NvmIoNamespace;
 use crate::controller::{ConnectedQueue, Controller, ControllerId, processing};
 use anyhow::bail;
+use holo_common::command::IoCommandEngine;
 use holo_common::command::{FabricsStatus, GeneralStatus, NamespaceId, NvmeGenericStatus};
 use holo_fabric::{FabricInit, FabricManagement, Port, locate_fabrics_config};
 use std::collections::BTreeMap;
@@ -104,14 +105,15 @@ impl Subsystem {
             let ns = match &**name {
                 processing::io::BogusProcessor::NAME => {
                     processing::io::BogusProcessor::new(&table.to_string())
-                        .map(|e| Arc::new(e) as Arc<dyn processing::io::IoCommandEngine>)
+                        .map(|e| Arc::new(e) as Arc<dyn IoCommandEngine>)
                 }
                 processing::io::FileIo::NAME => processing::io::FileIo::new(&table.to_string())
                     .await
-                    .map(|e| Arc::new(e) as Arc<dyn processing::io::IoCommandEngine>),
+                    .map(|e| Arc::new(e) as Arc<dyn IoCommandEngine>),
+                #[cfg(feature = "compute")]
                 command::io::subsys_memory::NAME => {
-                    command::io::subsys_memory::MemoryNamespace::new(&table.to_string())
-                        .map(|e| Arc::new(Arc::new(e)) as Arc<dyn processing::io::IoCommandEngine>)
+                    command::io::subsys_memory::ArcSlm::new(&table.to_string())
+                        .map(|e| Arc::new(e) as Arc<dyn IoCommandEngine>)
                 }
                 e => {
                     warn!("Unknown driver {e}");
@@ -216,7 +218,7 @@ impl ControllerAlloc for ControllerDynamic {
 }
 
 struct NamespaceContainer {
-    container: BTreeMap<NamespaceId, Arc<dyn processing::io::IoCommandEngine>>,
+    container: BTreeMap<NamespaceId, Arc<dyn IoCommandEngine>>,
 }
 
 impl NamespaceContainer {
@@ -227,7 +229,7 @@ impl NamespaceContainer {
     }
 
     /// Inserts a namespace into the namespace list allocating it an ID.
-    fn insert(&mut self, proc: Arc<dyn processing::io::IoCommandEngine>) {
+    fn insert(&mut self, proc: Arc<dyn IoCommandEngine>) {
         let mut expected = 1;
         // todo: This is O=N, but I can get this down.
         // I could use an array with a linked free list, this would be O=1
@@ -249,9 +251,9 @@ impl NamespaceContainer {
     #[expect(unused)]
     fn insert_with_file(
         &mut self,
-        proc: Arc<dyn processing::io::IoCommandEngine>,
+        proc: Arc<dyn IoCommandEngine>,
         fd: std::os::fd::RawFd,
-    ) -> Result<(), Arc<dyn processing::io::IoCommandEngine>> {
+    ) -> Result<(), Arc<dyn IoCommandEngine>> {
         if self.container.contains_key(&NamespaceId(fd as u32)) {
             return Err(proc);
         }
@@ -268,7 +270,7 @@ impl NamespaceContainer {
         self.container.remove(&nsid);
     }
 
-    fn get(&self, nsid: NamespaceId) -> Option<Arc<dyn processing::io::IoCommandEngine>> {
+    fn get(&self, nsid: NamespaceId) -> Option<Arc<dyn IoCommandEngine>> {
         self.container.get(&nsid).cloned()
     }
 
@@ -284,9 +286,9 @@ impl NamespaceContainer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::command::admin::identify::IdentifyArgs;
     use futures_util::FutureExt;
     use futures_util::future::BoxFuture;
+    use holo_common::command::identify::IdentifyArgs;
     use holo_common::command::{
         CompletionQueueEntry, CompletionStatus, NoHeadPtr, SglDescriptorRaw, SubmissionQueueEntry,
     };
@@ -402,7 +404,7 @@ mod tests {
 
     struct Rock;
 
-    impl processing::io::IoCommandEngine for Rock {
+    impl IoCommandEngine for Rock {
         fn run_cmd<'a>(
             &'a self,
             _sqe: SubmissionQueueEntry,

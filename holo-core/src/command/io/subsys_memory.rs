@@ -1,8 +1,9 @@
-use crate::command::admin::identify::{IdentifyArgs, IdentifyPage, NsDescriptor};
+use crate::command::admin::identify::NsDescriptor;
 use crate::command::io::{NsFeatures, NvmIdentifyNs};
-use crate::controller::processing::io::IoCommandEngine;
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
+use holo_common::command::IoCommandEngine;
+use holo_common::command::identify::{IdentifyArgs, IdentifyPage};
 use holo_common::command::{
     CommandSet, CompletionQueueEntry, CompletionStatus, NvmeGenericStatus, SubmissionQueueEntry,
 };
@@ -76,6 +77,7 @@ pub(crate) trait SubsystemLocalMemory {
     // This uses Vec which isn't really ideal, but this is not called frequently anyway
     fn get_descriptors(&self) -> Vec<NsDescriptor>;
 
+    #[allow(dead_code)]
     fn get_fd(&self) -> i32;
 }
 
@@ -283,19 +285,27 @@ impl MemoryNamespace {
 unsafe impl Send for MemoryNamespace {}
 unsafe impl Sync for MemoryNamespace {}
 
-#[expect(dead_code)]
-impl SubsystemLocalMemory for Arc<MemoryNamespace> {
+#[derive(Clone)]
+pub(crate) struct ArcSlm(Arc<MemoryNamespace>);
+
+impl ArcSlm {
+    pub(crate) fn new(cfg: &str) -> anyhow::Result<Self> {
+        Ok(ArcSlm(Arc::new(MemoryNamespace::new(cfg)?)))
+    }
+}
+
+impl SubsystemLocalMemory for ArcSlm {
     #[tracing::instrument(skip(self))]
     async fn fill(self, pos: u64, len: u32) -> CompletionStatus {
         debug!("Fill");
-        if !self.pos_sane(pos, len) {
+        if !self.0.pos_sane(pos, len) {
             return CompletionStatus::new_simple(NvmeGenericStatus::LbaOutOfRange);
         }
-        if len >= self.config.inval_threshold as u32 {
+        if len >= self.0.config.inval_threshold as u32 {
             debug!("Attempting to madvise");
 
             // SAFETY: Is upheld by host.
-            let rc = unsafe { self.try_invaladate_unaligned(pos, len) };
+            let rc = unsafe { self.0.try_invaladate_unaligned(pos, len) };
 
             if rc.is_ok() {
                 return CompletionStatus::success();
@@ -303,7 +313,7 @@ impl SubsystemLocalMemory for Arc<MemoryNamespace> {
         }
 
         // SAFETY: It is the hosts job to maintain data safety
-        unsafe { self.set_zero(pos as usize, len as usize) };
+        unsafe { self.0.set_zero(pos as usize, len as usize) };
         CompletionStatus::success()
     }
 
@@ -311,7 +321,7 @@ impl SubsystemLocalMemory for Arc<MemoryNamespace> {
     async fn read(self, pos: u64, len: u32) -> (CompletionStatus, Box<[u8]>) {
         debug!("Read");
 
-        if !self.pos_sane(pos, len) {
+        if !self.0.pos_sane(pos, len) {
             return (
                 CompletionStatus::new_simple(NvmeGenericStatus::LbaOutOfRange),
                 Box::from([]),
@@ -320,7 +330,7 @@ impl SubsystemLocalMemory for Arc<MemoryNamespace> {
         (
             CompletionStatus::success(),
             // SAFETY: It is the hosts job to maintain data safety
-            Box::from(&self.mmap[pos as usize..pos as usize + len as usize]),
+            Box::from(&self.0.mmap[pos as usize..pos as usize + len as usize]),
         )
     }
 
@@ -330,7 +340,7 @@ impl SubsystemLocalMemory for Arc<MemoryNamespace> {
         if data.iter().map(|b| b.len()).sum::<usize>() < len as usize {
             return CompletionStatus::new_simple(NvmeGenericStatus::DataSglLengthInvalid);
         }
-        if !self.pos_sane(pos, len) {
+        if !self.0.pos_sane(pos, len) {
             return CompletionStatus::new_simple(NvmeGenericStatus::LbaOutOfRange);
         }
 
@@ -340,8 +350,8 @@ impl SubsystemLocalMemory for Arc<MemoryNamespace> {
             let len = i.len().min(remain);
             trace!("Writing {len} bytes at {offset}");
             // SAFETY: It is the hosts job to maintain data safety
-            // self.pos_sane() ensures that the data cannot overflow the allocated memory
-            unsafe { self.pointer.byte_add(offset).copy_from(i.as_ptr(), len) };
+            // self.0.pos_sane() ensures that the data cannot overflow the allocated memory
+            unsafe { self.0.pointer.byte_add(offset).copy_from(i.as_ptr(), len) };
             offset += len;
             remain -= len;
             if remain == 0 {
@@ -357,23 +367,23 @@ impl SubsystemLocalMemory for Arc<MemoryNamespace> {
     }
 
     fn cmd_specific_identify_ns(&self) -> SlmIdentifyNs {
-        SlmIdentifyNs::new(self.config.size)
+        SlmIdentifyNs::new(self.0.config.size)
     }
 
     fn get_descriptors(&self) -> Vec<NsDescriptor> {
         vec![NsDescriptor::CommandSetId(CommandSet::SubsystemMemory)]
     }
     fn get_fd(&self) -> i32 {
-        self.file.as_raw_fd()
+        self.0.file.as_raw_fd()
     }
 }
 
-impl IoCommandEngine for Arc<MemoryNamespace> {
+impl IoCommandEngine for ArcSlm {
     fn run_cmd(
         &self,
         sqe: SubmissionQueueEntry,
         data: Vec<Box<[u8]>>,
-    ) -> crate::controller::processing::io::BoxedCommand<'_> {
+    ) -> holo_common::command::BoxedCommand<'_> {
         async move {
             let Ok(opcode) = Opcode::try_read_from_bytes(&[sqe.header.command_opcode]) else {
                 return async move {
@@ -497,7 +507,7 @@ mod tests {
 
     #[tokio::test]
     async fn ns_read() {
-        let ns = Arc::new(MemoryNamespace::new("size = '64Ki'").unwrap());
+        let ns = ArcSlm(Arc::new(MemoryNamespace::new("size = '64Ki'").unwrap()));
         let (sts, data) = ns
             .clone()
             .read(0, (byte_unit::Byte::KIBIBYTE.as_u64() * 64) as u32)
@@ -508,7 +518,7 @@ mod tests {
 
     #[tokio::test]
     async fn ns_read_oob() {
-        let ns = Arc::new(MemoryNamespace::new("size = '64Ki'").unwrap());
+        let ns = ArcSlm(Arc::new(MemoryNamespace::new("size = '64Ki'").unwrap()));
         let (sts, data) = ns
             .clone()
             .read(4, (byte_unit::Byte::KIBIBYTE.as_u64() * 64) as u32)
@@ -519,7 +529,7 @@ mod tests {
 
     #[tokio::test]
     async fn ns_write() {
-        let ns = Arc::new(MemoryNamespace::new("size = '64Ki'").unwrap());
+        let ns = ArcSlm(Arc::new(MemoryNamespace::new("size = '64Ki'").unwrap()));
         let sts = ns
             .clone()
             .write(0, 0x1000, vec![vec![1u8; 0x1000].into_boxed_slice()])
@@ -587,7 +597,9 @@ mod tests {
 
     #[tokio::test]
     async fn ns_fill() {
-        let ns = Arc::new(MemoryNamespace::new("size = '64Ki'\ninval_threshold = '4Ki'").unwrap());
+        let ns = ArcSlm(Arc::new(
+            MemoryNamespace::new("size = '64Ki'\ninval_threshold = '4Ki'").unwrap(),
+        ));
         assert_eq!(
             ns.clone()
                 .write(0, 64 * 1024, vec![vec![0xff; 64 * 1024].into_boxed_slice()])
@@ -621,20 +633,22 @@ mod tests {
 
     #[tokio::test]
     async fn invalidate() {
-        let ns = Arc::new(MemoryNamespace::new("size = '64Ki'\ninval_threshold = '4Ki'").unwrap());
+        let ns = ArcSlm(Arc::new(
+            MemoryNamespace::new("size = '64Ki'\ninval_threshold = '4Ki'").unwrap(),
+        ));
         let sts = ns
             .clone()
             .write(0, 64 * 1024, vec![vec![0xff; 64 * 1024].into_boxed_slice()])
             .await;
         assert_eq!(sts, CompletionStatus::success());
 
-        unsafe { ns.try_invaladate_unaligned(0, 4096) }.unwrap();
+        unsafe { ns.0.try_invaladate_unaligned(0, 4096) }.unwrap();
         let (sts, data) = ns.clone().read(0, 0x2000).await;
         assert_eq!(sts, CompletionStatus::success());
         assert!(data[..0x1000].iter().find(|e| **e != 0).is_none());
         assert!(data[0x1000..].iter().find(|e| **e != 0xff).is_none());
 
         // Invalid: The invalidate len is zero.
-        unsafe { ns.try_invaladate_unaligned(0x1010, 0xff0).unwrap_err() };
+        unsafe { ns.0.try_invaladate_unaligned(0x1010, 0xff0).unwrap_err() };
     }
 }
