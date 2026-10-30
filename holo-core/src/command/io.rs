@@ -5,6 +5,8 @@ use std::num::{NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64};
 use zerocopy::{Immutable, IntoBytes, TryFromBytes, Unaligned};
 
 #[cfg(feature = "compute")]
+pub mod compute;
+#[cfg(feature = "compute")]
 pub mod subsys_memory;
 
 #[cfg(all(feature = "compute", not(target_family = "unix")))]
