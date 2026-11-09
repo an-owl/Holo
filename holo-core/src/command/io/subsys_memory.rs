@@ -77,8 +77,7 @@ pub(crate) trait SubsystemLocalMemory {
     // This uses Vec which isn't really ideal, but this is not called frequently anyway
     fn get_descriptors(&self) -> Vec<NsDescriptor>;
 
-    #[allow(dead_code)]
-    fn get_fd(&self) -> i32;
+    fn get_fd(&self) -> std::os::fd::RawFd;
 }
 
 #[derive(IntoBytes, Immutable)]
