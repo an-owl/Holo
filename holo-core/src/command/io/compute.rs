@@ -653,3 +653,107 @@ pub(crate) trait ComputeCommandSet {
         COMPUTE_VERSION
     }
 }
+
+impl IoCommandEngine for ComputeNamespace {
+    fn run_cmd(&self, sqe: SubmissionQueueEntry, data: Vec<Box<[u8]>>) -> BoxedCommand<'_> {
+        async move {
+            let Ok(t) = Opcode::try_read_from_bytes(&[sqe.header.command_opcode]) else {
+                return async move {
+                    (
+                        CompletionQueueEntry::new_no_head(
+                            sqe.header.command_id,
+                            CompletionStatus::new_simple(NvmeGenericStatus::InvalidCommandOpcode),
+                            0,
+                        ),
+                        vec![],
+                    )
+                }
+                .boxed();
+            };
+
+            match t {
+                Opcode::Execute => {
+                    let args = match exec_compute_args(&sqe) {
+                        Ok(args) => args,
+                        Err(e) => {
+                            return async move {
+                                (
+                                    CompletionQueueEntry::new_no_head(
+                                        sqe.header.command_id,
+                                        e,
+                                        0u64,
+                                    ),
+                                    vec![],
+                                )
+                            }
+                            .boxed();
+                        }
+                    };
+                    self.clone()
+                        .execute_program(args.0, args.1, args.2, args.3, data)
+                        .map(move |(e, v)| {
+                            (
+                                CompletionQueueEntry::new_no_head(sqe.header.command_id, e, v),
+                                vec![],
+                            )
+                        })
+                        .boxed()
+                }
+            }
+        }
+        .boxed()
+    }
+
+    fn identify_ns(&self, args: IdentifyArgs) -> BoxFuture<'_, (CompletionStatus, Box<[u8]>)> {
+        async move {
+            let mut buffer = Vec::with_capacity(4096);
+            match args.cns {
+                IdentifyPage::IoCommandIdentifyController => {
+                    buffer.extend_from_slice(self.command_specific_id_ctl().as_bytes())
+                }
+                IdentifyPage::IoCommandIdentifyNsStruct => {
+                    buffer.extend_from_slice(self.io_cmd_set_id_ns().as_bytes())
+                }
+                IdentifyPage::NamespaceDescriptorList => {
+                    NsDescriptor::CommandSetId(CommandSet::ComputationalPrograms)
+                        .push_vec(&mut buffer)
+                }
+                page => {
+                    warn!(
+                        "Host requested {page:?} which is not supported by {}",
+                        std::any::type_name::<Self>()
+                    );
+                    return (
+                        CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                        vec![].into_boxed_slice(),
+                    );
+                }
+            };
+            buffer.resize(4096, 0);
+            (CompletionStatus::success(), buffer.into_boxed_slice())
+        }
+        .boxed()
+    }
+}
+
+fn exec_compute_args(
+    sqe: &SubmissionQueueEntry,
+) -> Result<(MemoryRangeSet, u16, u32, u64), CompletionStatus> {
+    let pind = sqe.dword_2[0] as u16;
+    let range_set_id = (sqe.dword_2[0] >> 16) as u16;
+    let n_ranges = sqe.dword_2[1];
+    let dlen = sqe.metadata_ptr as u32;
+    let cparam = sqe.dword_10[1] as u64 | ((sqe.dword_10[2] as u64) << 32);
+
+    let mrs = match (range_set_id, n_ranges) {
+        (0, r) => MemoryRangeSet::MemoryRangeInDataLen(r as u16),
+        (r, 0) => MemoryRangeSet::MemoryRangeSetId(MemoryRangeSetId::new(r).unwrap()), // unwrap cannot fail
+        _ => {
+            return Err(CompletionStatus::new_simple(
+                NvmeGenericStatus::InvalidFieldInCommand,
+            ));
+        }
+    };
+
+    Ok((mrs, pind, dlen, cparam))
+}
