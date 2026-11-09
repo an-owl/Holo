@@ -298,6 +298,15 @@ impl CompletionData for u64 {
     }
 }
 
+impl<T: CompletionData> CompletionData for Option<T> {
+    fn raw(&self) -> u64 {
+        match self {
+            Some(v) => v.raw(),
+            None => 0,
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum RetryDelay {
     Now = 0,
