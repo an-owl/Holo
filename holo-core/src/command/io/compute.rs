@@ -8,25 +8,35 @@
 //!
 //! Arguments are provided to the program on startup containing (in order) below.
 //!
-//! 1. The [MemoryRegionInfo] containing the memory regions for the program surrounded in an
-//!    ASCII start-of-text `\u{0002}` and end-of-text `\u{0003}` character.
-//! 2. The arguments passed in CPARAM# given as a u64.
-//! 3. A line-feed character `\n`
-//! 4. The data given in the data buffer as a byte stream.
+//! 1. A 4 byte integer indicating the number of [MemoryRegionInfo] structs that shall be given.
+//! 2. A 4 byte integer indicating the size of the [MemoryRegionInfo] structs.
+//! 2. The [MemoryRegionInfo] containing the memory regions for the program.
+//! 3. The arguments passed in CPARAM# given as a u64.
+//! 4. A line-feed character `\n`
+//! 5. The data given in the data buffer as a byte stream.
 //!
 //! No further data will be given.
 
+use crate::command::admin::identify::NsDescriptor;
 use anyhow::bail;
-use holo_common::command::{CompletionStatus, NamespaceId};
+use futures_util::FutureExt;
+use futures_util::future::BoxFuture;
+use holo_common::command::identify::{IdentifyArgs, IdentifyPage};
+use holo_common::command::{
+    BoxedCommand, CommandSet, CompletionData, CompletionQueueEntry, CompletionStatus,
+    IoCommandEngine, NamespaceId, NvmeCommandStatus, NvmeGenericStatus, SubmissionQueueEntry,
+};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use std::num::{NonZeroU8, NonZeroU16, NonZeroU64};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::{Arc, atomic};
+use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
-use tracing::{Instrument, debug, error, instrument, span};
-use zerocopy::{Immutable, IntoBytes, TryFromBytes};
+use tokio::sync::RwLock;
+use tracing::{debug, error, instrument, trace, warn};
+use zerocopy::{FromBytes, Immutable, IntoBytes, TryFromBytes};
 
 pub const COMPUTE_VERSION: u32 = (1 << 16) | (2 << 8);
 
@@ -51,15 +61,16 @@ impl CompletionData for MemoryRangeSetId {
     }
 }
 
-#[repr(C)]
+#[repr(C, packed)]
+#[derive(Clone, Copy, Debug, IntoBytes, Immutable)]
 pub struct MemoryRegionInfo {
-    _pad: u32,
     pub fd: std::os::unix::io::RawFd,
     pub nsid: NamespaceId,
     pub offset: usize,
     pub size: usize,
 }
 
+#[derive(Copy, Clone, FromBytes)]
 struct MemoryRangeDescriptor {
     nsid: NamespaceId,
     len: u32,
@@ -67,9 +78,26 @@ struct MemoryRangeDescriptor {
     _reserved: [u8; 16],
 }
 
+impl MemoryRangeDescriptor {
+    fn from_iter<'a, I: Iterator<Item = u8>>(i: &mut I) -> Option<Self> {
+        let mut this_raw = [0u8; size_of::<Self>()];
+        for r in &mut this_raw {
+            *r = i.next()?;
+        }
+
+        Some(zerocopy::transmute!(this_raw))
+    }
+}
+
 pub(crate) struct ComputeNamespace {
-    memory_ranges: RwLock<BTreeMap<MemoryRangeSetId, Vec<MemoryRegionInfo>>>,
+    inner: Arc<ComputeNamespaceInner>,
+}
+
+struct ComputeNamespaceInner {
+    memory_ranges: RwLock<BTreeMap<MemoryRangeSetId, Vec<MemoryRangeDescriptor>>>,
     commands: HashMap<u16, Arc<(AtomicBool, AtomicUsize, CommandConfig)>>,
+    fd_init: AtomicBool,
+    fd_map: RwLock<HashMap<NamespaceId, std::os::fd::RawFd>>,
 }
 
 impl ComputeNamespace {
@@ -96,8 +124,12 @@ impl ComputeNamespace {
         }
 
         Ok(Self {
-            memory_ranges: RwLock::new(BTreeMap::new()),
-            commands,
+            inner: Arc::new(ComputeNamespaceInner {
+                memory_ranges: RwLock::new(BTreeMap::new()),
+                commands,
+                fd_init: AtomicBool::new(false),
+                fd_map: RwLock::new(HashMap::new()),
+            }),
         })
     }
 }
