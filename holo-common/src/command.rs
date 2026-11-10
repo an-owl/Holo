@@ -102,7 +102,18 @@ impl Display for CommandId {
 
 #[repr(transparent)]
 #[derive(
-    Debug, PartialEq, Eq, Clone, Copy, Ord, PartialOrd, FromBytes, KnownLayout, Immutable, IntoBytes,
+    Debug,
+    PartialEq,
+    Eq,
+    Clone,
+    Copy,
+    Ord,
+    PartialOrd,
+    Hash,
+    FromBytes,
+    KnownLayout,
+    Immutable,
+    IntoBytes,
 )]
 pub struct NamespaceId(pub u32);
 

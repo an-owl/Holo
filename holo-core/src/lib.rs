@@ -115,6 +115,16 @@ impl Subsystem {
                     command::io::subsys_memory::ArcSlm::new(&table.to_string())
                         .map(|e| Arc::new(e) as Arc<dyn IoCommandEngine>)
                 }
+                #[cfg(feature = "compute")]
+                "compute" => {
+                    let cs = command::io::compute::ComputeNamespace::new(&table.to_string())
+                        .map(Arc::new);
+                    if let Ok(ref ns) = cs {
+                        let any = ns.clone() as Arc<dyn std::any::Any + Send + Sync + 'static>;
+                        proc.add_special(any)
+                    };
+                    cs.map(|e| e as Arc<dyn IoCommandEngine>)
+                }
                 e => {
                     warn!("Unknown driver {e}");
                     continue;
@@ -219,12 +229,14 @@ impl ControllerAlloc for ControllerDynamic {
 
 struct NamespaceContainer {
     container: BTreeMap<NamespaceId, Arc<dyn IoCommandEngine>>,
+    special: BTreeMap<NamespaceId, Arc<dyn std::any::Any + Send + Sync + 'static>>,
 }
 
 impl NamespaceContainer {
     fn new() -> Self {
         Self {
             container: BTreeMap::new(),
+            special: BTreeMap::new(),
         }
     }
 
@@ -280,6 +292,29 @@ impl NamespaceContainer {
     /// command to retrieve the "Active Namespace ID list".
     fn keys(&self, start: NamespaceId) -> impl Iterator<Item = NamespaceId> + '_ {
         self.container.range(start..).map(|(&nsid, _)| nsid)
+    }
+
+    pub(crate) fn add_special(&mut self, cmd: Arc<dyn std::any::Any + Send + Sync + 'static>) {
+        let mut expected = 1;
+        // todo: This is O=N, but I can get this down.
+        // I could use an array with a linked free list, this would be O=1
+        // This will be necessary for larger implementations
+        for i in self.container.keys() {
+            if i.0 != expected {
+                expected += 1;
+                break;
+            }
+            expected += 1;
+        }
+        let new_nsid = NamespaceId(expected);
+        self.special.insert(new_nsid, cmd);
+    }
+
+    pub(crate) fn get_special(
+        &self,
+        nsid: NamespaceId,
+    ) -> Option<Arc<dyn std::any::Any + Send + Sync + 'static>> {
+        self.special.get(&nsid).cloned()
     }
 }
 

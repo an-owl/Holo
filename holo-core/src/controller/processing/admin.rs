@@ -2,6 +2,7 @@ use crate::command::admin::features::{Feature, FeatureId, HostBehaviourSupport};
 use crate::command::admin::identify::*;
 use crate::command::admin::log_page::{LogPageArgs, LogPageId, LogPageOffset};
 use crate::command::admin::{features, log_page};
+use crate::command::io::compute::ComputeCommandSet;
 use crate::controller::processing::CommandProcessor;
 use crate::controller::{Admin, Controller};
 use futures_util::FutureExt;

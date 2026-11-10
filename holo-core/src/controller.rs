@@ -176,6 +176,10 @@ impl Controller {
             ))
         }
     }
+
+    pub(crate) fn namespaces(&self) -> &Arc<tokio::sync::RwLock<super::NamespaceContainer>> {
+        &self.io_sets
+    }
 }
 
 #[derive(Debug, Copy, Clone)]
