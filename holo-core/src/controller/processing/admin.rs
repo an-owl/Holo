@@ -278,7 +278,40 @@ impl AdminCommandProcessor {
             crate::command::admin::AdminCommand::Sanitize => todo!(),
             crate::command::admin::AdminCommand::LoadProgram => todo!(),
             crate::command::admin::AdminCommand::GetLbaStatus => todo!(),
-            crate::command::admin::AdminCommand::ProgramActivationManagement => todo!(),
+            crate::command::admin::AdminCommand::ProgramActivationManagement => {
+                let Some(ctl) = self.0.controller.upgrade() else {
+                    return (
+                        CompletionStatus::new_simple(NvmeGenericStatus::InternalDeviceError),
+                        0,
+                        vec![],
+                    );
+                };
+
+                let Some(ns) = ctl.namespaces().read().await.get_special(sqe.nsid) else {
+                    return (
+                        CompletionStatus::new_simple(NvmeGenericStatus::InvalidNamespaceOrFormat),
+                        0,
+                        vec![],
+                    );
+                };
+
+                let Ok(n) = ns.downcast::<crate::command::io::compute::ComputeNamespace>() else {
+                    return (
+                        CompletionStatus::new_simple(NvmeGenericStatus::InvalidNamespaceOrFormat),
+                        0,
+                        vec![],
+                    );
+                };
+
+                let Some((sel, pind)) = crate::command::io::compute::get_activate_args(&sqe) else {
+                    return (
+                        CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                        0,
+                        vec![],
+                    );
+                };
+                (n.activate_program(sel, pind, ctl).await, 0, vec![])
+            }
             crate::command::admin::AdminCommand::MemoryRangeSetManagement => todo!(),
             crate::command::admin::AdminCommand::SanitizeNamespace => todo!(),
         }
