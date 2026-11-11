@@ -2,14 +2,15 @@ use crate::command::admin::features::{Feature, FeatureId, HostBehaviourSupport};
 use crate::command::admin::identify::*;
 use crate::command::admin::log_page::{LogPageArgs, LogPageId, LogPageOffset};
 use crate::command::admin::{features, log_page};
+#[cfg(feature = "compute")]
 use crate::command::io::compute::ComputeCommandSet;
 use crate::controller::processing::CommandProcessor;
 use crate::controller::{Admin, Controller};
 use futures_util::FutureExt;
 use holo_common::command::identify::{IdentifyArgs, IdentifyPage};
 use holo_common::command::{
-    CompletionQueueEntry, CompletionStatus, NamespaceId, NoHeadPtr, NvmeCommandStatus,
-    NvmeGenericStatus, SubmissionQueueEntry,
+    CompletionData, CompletionQueueEntry, CompletionStatus, NamespaceId, NoHeadPtr,
+    NvmeCommandStatus, NvmeGenericStatus, SubmissionQueueEntry,
 };
 use holo_common::string::Pstr;
 use std::num::NonZeroU32;
@@ -278,6 +279,7 @@ impl AdminCommandProcessor {
             crate::command::admin::AdminCommand::Sanitize => todo!(),
             crate::command::admin::AdminCommand::LoadProgram => todo!(),
             crate::command::admin::AdminCommand::GetLbaStatus => todo!(),
+            #[cfg(feature = "compute")]
             crate::command::admin::AdminCommand::ProgramActivationManagement => {
                 let Some(ctl) = self.0.controller.upgrade() else {
                     return (
@@ -312,6 +314,61 @@ impl AdminCommandProcessor {
                 };
                 (n.activate_program(sel, pind, ctl).await, 0, vec![])
             }
+            #[cfg(not(feature = "compute"))]
+            crate::command::admin::AdminCommand::ProgramActivationManagement => todo!(),
+
+            #[cfg(feature = "compute")]
+            crate::command::admin::AdminCommand::MemoryRangeSetManagement => {
+                let Some(ctl) = self.0.controller.upgrade() else {
+                    return (
+                        CompletionStatus::new_simple(NvmeGenericStatus::InternalDeviceError),
+                        0,
+                        vec![],
+                    );
+                };
+
+                let Some(ns) = ctl
+                    .namespaces()
+                    .read()
+                    .await
+                    .get_special(sqe.nsid)
+                    .and_then(|a| {
+                        a.downcast::<crate::command::io::compute::ComputeNamespace>()
+                            .ok()
+                    })
+                else {
+                    return (
+                        CompletionStatus::new_simple(NvmeGenericStatus::InvalidNamespaceOrFormat),
+                        0,
+                        vec![],
+                    );
+                };
+
+                let data = data
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<u8>>()
+                    .into_boxed_slice();
+                match crate::command::io::compute::MemoryRangeActivateSelect::from_sqe(&sqe) {
+                    Ok(sel) => {
+                        let (sts, payload) = ns.memory_range_set_management(sel, data).await;
+                        (sts, payload.raw(), vec![])
+                    }
+                    Err(e) => {
+                        warn!(
+                            cdw10 = sqe.dword_10[0],
+                            cdw11 = sqe.dword_10[1],
+                            "Invalid args: {e}"
+                        );
+                        (
+                            CompletionStatus::new_simple(NvmeGenericStatus::InvalidFieldInCommand),
+                            0,
+                            vec![],
+                        )
+                    }
+                }
+            }
+            #[cfg(not(feature = "compute"))]
             crate::command::admin::AdminCommand::MemoryRangeSetManagement => todo!(),
             crate::command::admin::AdminCommand::SanitizeNamespace => todo!(),
         }

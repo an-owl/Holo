@@ -153,6 +153,7 @@ impl CommandConfig {
 
 #[derive(TryFromBytes)]
 #[repr(u8)]
+#[allow(unused)] // This is not constructed, but it is used in a pattern and is technically non-exhaustive (but not marked)
 enum Opcode {
     Execute,
 }
@@ -170,14 +171,49 @@ pub(crate) enum ActivateSelect {
     Activate = 1,
 }
 
-enum ProgramActivateSelect {
+impl ActivateSelect {
+    pub(crate) fn from_sqe(sqe: &SubmissionQueueEntry) -> anyhow::Result<Self> {
+        match (sqe.dword_10[0] >> 16) & 0xf {
+            0 => Ok(Self::Deactivate),
+            1 => Ok(Self::Activate),
+            e => bail!("Invalid select field in SQE {e}",),
+        }
+    }
+}
+
+pub(crate) enum MemoryRangeActivateSelect {
     Create(NonZeroU8),
     Delete(MemoryRangeSetId),
 }
 
+impl MemoryRangeActivateSelect {
+    pub(crate) fn from_sqe(sqe: &SubmissionQueueEntry) -> anyhow::Result<Self> {
+        match sqe.dword_10[0] as u8 {
+            0 if ((sqe.dword_10[0]) >> 16) as u16 == 0 => {
+                let r @ 1..128 = sqe.dword_10[1] as u8 else {
+                    bail!(
+                        "Invalid number of memory ranges {}: must be 1..128",
+                        sqe.dword_10[1] as u8
+                    );
+                };
+
+                Ok(MemoryRangeActivateSelect::Create(NonZeroU8::new(r).ok_or(
+                    anyhow::anyhow!("Number of memory ranged must not be 0"),
+                )?))
+            }
+            1 if sqe.dword_10[1] as u8 == 0 => {
+                let pnid_raw = (sqe.dword_10[0] >> 16) as u16;
+                let t = MemoryRangeSetId::new(pnid_raw).ok_or(anyhow::anyhow!("Invalid PNID"))?;
+                Ok(MemoryRangeActivateSelect::Delete(t))
+            }
+            _ => bail!("Invalid args for ProgramActivateSelect"),
+        }
+    }
+}
+
 #[derive(IntoBytes, Immutable)]
 #[repr(C)]
-struct CommandSetSpecificIdNamespace {
+pub struct CommandSetSpecificIdNamespace {
     max_activated_programs: Option<NonZeroU16>,
     max_memory_range_sets: Option<NonZeroU16>,
     memory_range_size_granularity: u16,
@@ -500,14 +536,14 @@ impl ComputeCommandSet for ComputeNamespace {
 
     fn memory_range_set_management(
         &self,
-        verb: ProgramActivateSelect,
+        verb: MemoryRangeActivateSelect,
         data: Box<[u8]>,
     ) -> impl Future<Output = (CompletionStatus, Option<MemoryRangeSetId>)> + 'static {
         let this = self.inner.clone();
         async move {
             let mut l = this.memory_ranges.write().await;
             match verb {
-                ProgramActivateSelect::Create(len) => {
+                MemoryRangeActivateSelect::Create(len) => {
                     for i in 1u16..128 {
                         let id = MemoryRangeSetId::new(i).unwrap();
                         if l.get(&id).is_none() {
@@ -542,11 +578,11 @@ impl ComputeCommandSet for ComputeNamespace {
                         None,
                     )
                 }
-                ProgramActivateSelect::Delete(MemoryRangeSetId::DELETE_ALL) => {
+                MemoryRangeActivateSelect::Delete(MemoryRangeSetId::DELETE_ALL) => {
                     l.clear();
                     (CompletionStatus::success(), None)
                 }
-                ProgramActivateSelect::Delete(ns_id) => match l.remove(&ns_id) {
+                MemoryRangeActivateSelect::Delete(ns_id) => match l.remove(&ns_id) {
                     Some(_) => (CompletionStatus::success(), None),
                     None => (
                         CompletionStatus::new_simple(NvmeCommandStatus::InvalidMemoryRangeSetId),
@@ -643,7 +679,7 @@ pub(crate) trait ComputeCommandSet {
 
     fn memory_range_set_management(
         &self,
-        verb: ProgramActivateSelect,
+        verb: MemoryRangeActivateSelect,
         data: Box<[u8]>,
     ) -> impl Future<Output = (CompletionStatus, Option<MemoryRangeSetId>)> + Send + 'static;
 
@@ -689,8 +725,7 @@ impl IoCommandEngine for ComputeNamespace {
                             .boxed();
                         }
                     };
-                    self.clone()
-                        .execute_program(args.0, args.1, args.2, args.3, data)
+                    self.execute_program(args.0, args.1, args.2, args.3, data)
                         .map(move |(e, v)| {
                             (
                                 CompletionQueueEntry::new_no_head(sqe.header.command_id, e, v),
@@ -756,4 +791,11 @@ fn exec_compute_args(
     };
 
     Ok((mrs, pind, dlen, cparam))
+}
+
+pub(crate) fn get_activate_args(sqe: &SubmissionQueueEntry) -> Option<(ActivateSelect, u16)> {
+    let a = ActivateSelect::from_sqe(sqe)
+        .inspect_err(|e| warn!("{}", e))
+        .ok()?;
+    Some((a, sqe.dword_10[0] as u16))
 }
