@@ -253,7 +253,7 @@ impl ComputeCommandSet for ComputeNamespace {
         memory_range_set: MemoryRangeSet,
         program_index: u16,
         data_len: u32,
-        parameter_data: u64,
+        parameter_data: [u64; 2],
         data: Vec<Box<[u8]>>,
     ) -> impl Future<Output = (CompletionStatus, u64)> + 'static {
         let this = self.inner.clone();
@@ -393,7 +393,7 @@ impl ComputeCommandSet for ComputeNamespace {
                     prog_buff
                 }
             };
-            pgm_buffer.extend_from_slice(&parameter_data.to_le_bytes());
+            pgm_buffer.extend_from_slice(parameter_data.as_bytes());
             pgm_buffer.push(b'\n');
 
             match program.as_cmd().spawn() {
@@ -516,7 +516,7 @@ impl ComputeCommandSet for ComputeNamespace {
                     return CompletionStatus::new_simple(NvmeCommandStatus::ProgramInUse);
                 }
 
-                for (_, sts) in &this.commands {
+                for sts in this.commands.values() {
                     sts.0.store(sel as u8 != 0, atomic::Ordering::Relaxed);
                 }
                 return CompletionStatus::success();
@@ -554,7 +554,8 @@ impl ComputeCommandSet for ComputeNamespace {
                         };
 
                         let mut v = Vec::with_capacity(len.get() as usize);
-                        for chunk in data.chunks_exact(size_of::<MemoryRangeDescriptor>()) {
+                        const MEM_DESCRIPTOR_SIZE: usize = size_of::<MemoryRangeDescriptor>();
+                        for chunk in data.as_chunks::<MEM_DESCRIPTOR_SIZE>().0 {
                             // Unwrap because this shouldn't be able to fail
                             let descriptor = MemoryRangeDescriptor::read_from_bytes(chunk).unwrap();
                             v.push(descriptor)
@@ -669,7 +670,7 @@ pub(crate) trait ComputeCommandSet {
         memory_range_set: MemoryRangeSet,
         program_index: u16,
         data_len: u32,
-        parameter_data: u64,
+        parameter_data: [u64; 2],
         data: Vec<Box<[u8]>>,
     ) -> impl Future<Output = (CompletionStatus, u64)> + Send + 'static;
 
@@ -776,12 +777,13 @@ impl IoCommandEngine for ComputeNamespace {
 
 fn exec_compute_args(
     sqe: &SubmissionQueueEntry,
-) -> Result<(MemoryRangeSet, u16, u32, u64), CompletionStatus> {
+) -> Result<(MemoryRangeSet, u16, u32, [u64; 2]), CompletionStatus> {
     let pind = sqe.dword_2[0] as u16;
     let range_set_id = (sqe.dword_2[0] >> 16) as u16;
     let n_ranges = sqe.dword_2[1];
     let dlen = sqe.metadata_ptr as u32;
-    let cparam = sqe.dword_10[1] as u64 | ((sqe.dword_10[2] as u64) << 32);
+    let cparam_1 = sqe.dword_10[0] as u64 | ((sqe.dword_10[1] as u64) << 32);
+    let cparam_2 = sqe.dword_10[2] as u64 | ((sqe.dword_10[3] as u64) << 32);
 
     let mrs = match (range_set_id, n_ranges) {
         (0, r) => MemoryRangeSet::MemoryRangeInDataLen(r as u16),
@@ -793,7 +795,7 @@ fn exec_compute_args(
         }
     };
 
-    Ok((mrs, pind, dlen, cparam))
+    Ok((mrs, pind, dlen, [cparam_1, cparam_2]))
 }
 
 pub(crate) fn get_activate_args(sqe: &SubmissionQueueEntry) -> Option<(ActivateSelect, u16)> {
