@@ -416,8 +416,11 @@ impl ComputeCommandSet for ComputeNamespace {
                     };
 
                     let mut iov = vec![];
+                    let mut data_remain = data_len as usize;
                     for i in &data {
-                        iov.push(std::io::IoSlice::new(i));
+                        let len = data_remain.min(i.len());
+                        iov.push(std::io::IoSlice::new(&i[..len]));
+                        data_remain -= len;
                     }
                     let mut iov_ptr = &mut *iov;
                     let start_offset = match memory_range_set {
@@ -428,7 +431,7 @@ impl ComputeCommandSet for ComputeNamespace {
                     };
                     std::io::IoSlice::advance_slices(&mut iov_ptr, start_offset);
 
-                    while iov_ptr.len() > 0 {
+                    while iov_ptr.is_empty() {
                         match child
                             .process
                             .stdin
