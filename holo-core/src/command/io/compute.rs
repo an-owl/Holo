@@ -11,11 +11,14 @@
 //! 1. A 4 byte integer indicating the number of [MemoryRegionInfo] structs that shall be given.
 //! 2. A 4 byte integer indicating the size of the [MemoryRegionInfo] structs.
 //! 2. The [MemoryRegionInfo] containing the memory regions for the program.
-//! 3. The arguments passed in CPARAM# given as a u64.
+//! 3. The arguments passed in CPARAM# given as a `[u64;2]`.
 //! 4. A line-feed character `\n`
 //! 5. The data given in the data buffer as a byte stream.
 //!
 //! No further data will be given.
+//!
+//! CPARM# arguments will must be given by the host as little endian values,
+//! the values will be converted to native endian before being passed to the program.
 
 use crate::command::admin::identify::NsDescriptor;
 use anyhow::bail;
@@ -26,7 +29,6 @@ use holo_common::command::{
     BoxedCommand, CommandSet, CompletionData, CompletionQueueEntry, CompletionStatus,
     IoCommandEngine, NamespaceId, NvmeCommandStatus, NvmeGenericStatus, SubmissionQueueEntry,
 };
-use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use std::num::{NonZeroU8, NonZeroU16, NonZeroU64};
 use std::process::Stdio;
@@ -35,7 +37,7 @@ use std::sync::{Arc, atomic};
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 use tokio::sync::RwLock;
-use tracing::{debug, error, instrument, trace, warn};
+use tracing::{Instrument, debug, error, instrument, span, trace, warn};
 use zerocopy::{FromBytes, Immutable, IntoBytes, TryFromBytes};
 
 pub const COMPUTE_VERSION: u32 = (1 << 16) | (2 << 8);
@@ -70,7 +72,8 @@ pub struct MemoryRegionInfo {
     pub size: usize,
 }
 
-#[derive(Copy, Clone, FromBytes)]
+#[derive(Debug, Copy, Clone, FromBytes)]
+#[repr(C)]
 struct MemoryRangeDescriptor {
     nsid: NamespaceId,
     len: u32,
@@ -101,9 +104,10 @@ struct ComputeNamespaceInner {
 }
 
 impl ComputeNamespace {
+    #[instrument(skip_all)]
     pub fn new(cfg: &str) -> anyhow::Result<Self> {
-        let root: toml::Table = toml::from_str(cfg)?;
-        let toml::Value::Array(programs) = root.get("programs").ok_or(anyhow::anyhow!(
+        let mut root: toml::Table = toml::from_str(cfg)?;
+        let toml::Value::Array(programs) = root.remove("programs").ok_or(anyhow::anyhow!(
             "Expected 'programs' field containing the program list"
         ))?
         else {
@@ -111,12 +115,12 @@ impl ComputeNamespace {
         };
 
         let mut commands = HashMap::new();
-        for (count, i) in programs
-            .iter()
-            .map(|e| toml::from_str(&e.to_string()))
-            .enumerate()
-        {
-            let config: CommandConfig = i?;
+        for (count, i) in programs.into_iter().enumerate() {
+            let toml::Value::Table(program) = i else {
+                bail!("Expected 'programs' should contain tables")
+            };
+            let config: CommandConfig = CommandConfig::try_from(program)?;
+            debug!("Loaded {config:?} as PNID {count}");
             commands.insert(
                 count as u16,
                 Arc::new((AtomicBool::new(false), AtomicUsize::new(0), config)),
@@ -134,10 +138,35 @@ impl ComputeNamespace {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug)]
 struct CommandConfig {
     exec: String,
     args: Vec<String>,
+}
+
+impl TryFrom<toml::Table> for CommandConfig {
+    type Error = anyhow::Error;
+    fn try_from(mut value: toml::Table) -> Result<Self, Self::Error> {
+        let Some(toml::Value::String(exec)) = value.remove("exec") else {
+            bail!("Program requires 'exec' key as a string")
+        };
+
+        let mut args_clean = Vec::new();
+        if let Some(toml::Value::Array(a)) = value.remove("args") {
+            args_clean.reserve_exact(a.len());
+            for i in a {
+                match i {
+                    toml::Value::String(s) => args_clean.push(s),
+                    _ => bail!("'args' field mus consts strings"),
+                };
+            }
+        }
+
+        Ok(Self {
+            exec,
+            args: args_clean,
+        })
+    }
 }
 
 impl CommandConfig {
@@ -155,7 +184,7 @@ impl CommandConfig {
 #[repr(u8)]
 #[allow(unused)] // This is not constructed, but it is used in a pattern and is technically non-exhaustive (but not marked)
 enum Opcode {
-    Execute,
+    Execute = 1,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -165,7 +194,7 @@ pub(crate) enum MemoryRangeSet {
 }
 
 #[repr(C)]
-#[derive(Copy, Clone, Eq, PartialEq)]
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub(crate) enum ActivateSelect {
     Deactivate = 0,
     Activate = 1,
@@ -321,8 +350,11 @@ impl ComputeCommandSet for ComputeNamespace {
                 }
                 MemoryRangeSet::MemoryRangeInDataLen(len) => {
                     trace!("Resolving memory range set");
-                    if (len as usize) * size_of::<MemoryRangeDescriptor>() <= dbuff_len {
-                        warn!("Data was shorter than memory range length");
+                    if (len as usize) * size_of::<MemoryRangeDescriptor>() > dbuff_len {
+                        warn!(
+                            num_ranges = len,
+                            dbuff_len, "Data was shorter than memory range length"
+                        );
                         return (
                             CompletionStatus::new_simple(NvmeGenericStatus::DataSglLengthInvalid),
                             0,
@@ -353,7 +385,9 @@ impl ComputeCommandSet for ComputeNamespace {
                             );
                         };
 
+                        trace!(range = ?range,"Fetching FD for {:?}", range.nsid);
                         let Some(ns_fd) = fds.get(&range.nsid) else {
+                            warn!("Failed to fetch fd for {:?}", range.nsid);
                             return (
                                 CompletionStatus::new_simple(
                                     NvmeCommandStatus::InvalidMemoryNmaespace,
@@ -396,6 +430,7 @@ impl ComputeCommandSet for ComputeNamespace {
             pgm_buffer.extend_from_slice(parameter_data.as_bytes());
             pgm_buffer.push(b'\n');
 
+            debug!("Starting child");
             match program.as_cmd().spawn() {
                 Ok(child) => {
                     let mut child = ChildProcGuard::new(child, sts);
@@ -423,13 +458,6 @@ impl ComputeCommandSet for ComputeNamespace {
                         data_remain -= len;
                     }
                     let mut iov_ptr = &mut *iov;
-                    let start_offset = match memory_range_set {
-                        MemoryRangeSet::MemoryRangeSetId(_) => 0,
-                        MemoryRangeSet::MemoryRangeInDataLen(len) => {
-                            len as usize * size_of::<MemoryRangeDescriptor>()
-                        }
-                    };
-                    std::io::IoSlice::advance_slices(&mut iov_ptr, start_offset);
 
                     while iov_ptr.is_empty() {
                         match child
@@ -453,8 +481,13 @@ impl ComputeCommandSet for ComputeNamespace {
                         }
                     }
 
+                    debug!("All data passed to program, waiting for completion");
+
                     match child.wait().await {
-                        Ok(n) => (CompletionStatus::success(), n),
+                        Ok(n) => {
+                            debug!("Program completed");
+                            (CompletionStatus::success(), n)
+                        }
                         Err(e) => {
                             error!("Program failed to complete {e}");
                             (
@@ -485,6 +518,7 @@ impl ComputeCommandSet for ComputeNamespace {
     ) -> impl Future<Output = CompletionStatus> + 'static {
         use super::subsys_memory::SubsystemLocalMemory;
         let this = self.inner.clone();
+        let span = span!(tracing::Level::INFO, "activate_program", program_index, sel = ?sel);
         async move {
             if this
                 .fd_init
@@ -497,8 +531,11 @@ impl ComputeCommandSet for ComputeNamespace {
                 .is_ok()
             {
                 let mut map = this.fd_map.write().await;
+                debug!("Initializing fd map");
                 for (nsid, ns_any) in &ctl.namespaces().read().await.special {
+                    trace!("Trying NS {nsid:?}");
                     if let Some(ns) = ns_any.downcast_ref::<super::subsys_memory::ArcSlm>() {
+                        trace!(nsid = ?nsid, "fd {}", ns.get_fd());
                         let None = map.insert(*nsid, ns.get_fd()) else {
                             unreachable!("Attempted to initialize fd list twice")
                         };
@@ -535,6 +572,7 @@ impl ComputeCommandSet for ComputeNamespace {
 
             CompletionStatus::success()
         }
+        .instrument(span)
     }
 
     fn memory_range_set_management(
@@ -793,6 +831,13 @@ fn exec_compute_args(
                 NvmeGenericStatus::InvalidFieldInCommand,
             ));
         }
+    };
+
+    if let (0, MemoryRangeSet::MemoryRangeInDataLen(_)) = (dlen, mrs) {
+        // fixme: I should a proper workaround to this, like adding a feature to change the position of DLEN to cdw15
+        warn!(
+            "DLEN is `0` but it should be at least this may be caused by a Linux bug that prevents setting cdw4 & cdw5"
+        )
     };
 
     Ok((mrs, pind, dlen, [cparam_1, cparam_2]))
