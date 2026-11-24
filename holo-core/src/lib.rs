@@ -112,8 +112,13 @@ impl Subsystem {
                     .map(|e| Arc::new(e) as Arc<dyn IoCommandEngine>),
                 #[cfg(feature = "compute")]
                 command::io::subsys_memory::NAME => {
-                    command::io::subsys_memory::ArcSlm::new(&table.to_string())
-                        .map(|e| Arc::new(e) as Arc<dyn IoCommandEngine>)
+                    let ns =
+                        command::io::subsys_memory::ArcSlm::new(&table.to_string()).map(Arc::new);
+                    if let Ok(ref ns) = ns {
+                        let any = ns.clone() as Arc<dyn std::any::Any + Send + Sync + 'static>;
+                        proc.add_special(any)
+                    };
+                    ns.map(|e| e as Arc<dyn IoCommandEngine>)
                 }
                 #[cfg(feature = "compute")]
                 "compute" => {
