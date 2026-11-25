@@ -30,6 +30,7 @@ holo-fabric = { path = "holo-fabric" }
 holo-tcp-fabric = { path = "fabrics/tcp" }
 holo-macros = { path = "holo-macros" }
 memmap2 = "0.9.11"
+nix = { version = "0.32", features = ["fs"] }
 rand = "0.10.1"
 serde = { version = "1.0.228", features = ["derive"] }
 tempfile = "3.27.0"

@@ -8,6 +8,7 @@ use holo_common::command::{
     CommandSet, CompletionQueueEntry, CompletionStatus, NvmeGenericStatus, SubmissionQueueEntry,
 };
 use memmap2::{Advice, UncheckedAdvice};
+use nix::fcntl::{FcntlArg, FdFlag};
 use serde::Deserialize;
 use std::fs::File;
 use std::num::{NonZeroU8, NonZeroU32, NonZeroU64};
@@ -207,9 +208,7 @@ impl MemoryNamespace {
 
         let file = tempfile::tempfile()?;
         file.set_len(cfg.size)?;
-
-        info!("Creating Subsystem Local Memory namespace with config {cfg:?}");
-        // tempfile::tempfile()
+        nix::fcntl::fcntl(&file, FcntlArg::F_SETFD(FdFlag::empty()))?;
         let mut mmap = unsafe {
             memmap2::MmapOptions::new()
                 .len(cfg.size.try_into()?)
